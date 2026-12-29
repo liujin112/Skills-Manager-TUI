@@ -36,7 +36,8 @@ skills --json status
 | 标签 | `tag add/remove/set KEY [TAGS…]`、`tag list [KEY]`、`tag create NAME`、`tag describe NAME [TEXT]`、`tag color NAME [COLOR]`、`tag rename OLD NEW [--merge]`、`tag delete TAG --yes` |
 | 备注 | `note get/set/clear/edit`；set 接受 `KEY TEXT` 或 `KEY -`；edit 使用 `$EDITOR`；仅支持远程技能 |
 | 上游 | `accept KEY`、`check KEY/--all/--repo ALIAS`、`update KEY/--all/--repo ALIAS` |
-| 部署 | `deploy/undeploy KEYS… --agent AGENT`（可重复），或 `--all-agents`；`--dry-run` 用于预览 |
+| 部署 | `deploy/undeploy KEYS…` 默认处理两个目录。可用 `--agent AGENT`（可重复）或 `--all-agents` 指定目标。用 `--dry-run` 预览 |
+| 打包 | `bundle list/create/add/remove/show/refresh/branches/find/load/deploy/undeploy`，详见[部署](../deployment/) |
 | Agent | `agents list/catalog/add/status/clean/remove-link/adopt-link/relink` |
 | 预设 | `preset list/show/create/delete/add/remove/deploy/undeploy/describe/color`、`preset rename OLD NEW [--merge]`；deploy/undeploy 使用 `--agent AGENT` 或 `--all-agents` |
 | 健康 | `repair [--deployment AGENT/LINK=KEY]`；`--apply` 执行计划 |

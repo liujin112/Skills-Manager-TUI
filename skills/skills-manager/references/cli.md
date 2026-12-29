@@ -4,9 +4,9 @@ Every command accepts these global flags:
 
 | Flag | Effect |
 | --- | --- |
-| `--root DIR` | Use this Library root. Conflicts with `--local` and `--project`. |
-| `--local` | Use `./.agents/skills` as the store. |
-| `--project DIR` | Use `DIR/.agents/skills` as the store. |
+| `--root DIR` | Use this Library root. |
+| `--local` | Deploy under the current directory. |
+| `--project DIR` | Deploy under DIR. Conflicts with `--local`. |
 | `--json` | Machine-readable output on stdout. |
 | `--same-name replace` | When deploying, replace a deployment that another skill with the same declared name already owns. |
 
@@ -135,14 +135,36 @@ skills preset undeploy NAME ([--agent AGENT]... | --all-agents) [--dry-run]
 
 Renaming a tag or preset to an existing name fails; `--merge` combines the skills into the existing one, keeps its colour and description, and removes the old one.
 
+## Router and Tree bundles
+
+```sh
+skills bundle list
+skills bundle create router|tree NAME -d DESCRIPTION [KEY...] [--preset PRESET]... [--branch PATH]
+skills bundle add NAME [KEY...] [--preset PRESET]... [--branch PATH]
+skills bundle remove NAME KEY... [--branch PATH]
+skills bundle show NAME
+skills bundle refresh NAME
+skills bundle branches NAME [--branch PATH] [--from DIR]
+skills bundle find NAME TASK [--limit N] [--branch PATH] [--from DIR]
+skills bundle load NAME --key KEY [--from DIR]
+skills bundle deploy NAME [--dry-run]
+skills bundle undeploy NAME [--dry-run]
+```
+
+A Tree accepts slash-separated branches. Removing without `--branch` affects every branch. A preset expands to its current keys once. `--from DIR` locates the Library from a deployed entry and conflicts with `--root`. In JSON, `show` reports `members`, `unavailable` and `refreshed`. `find` returns `status` (`match`, `ambiguous` or `no-match`), `hits` with source paths and scores, and `unavailable`. `load` returns the exact `key`, `path` and `content`.
+
 ## Deploy
+
+With no Agent flags, `skills deploy KEY...` and `skills undeploy KEY...` use both `.agents/skills` and `.claude/skills`. Global uses HOME. `--local` uses the current directory and `--project DIR` uses DIR. `--dry-run` previews the destinations, actions and notices. Conflicts fail before changes. This also applies to `bundle deploy` and `bundle undeploy`.
+
+For advanced destinations use the following forms.
 
 ```sh
 skills deploy KEY... ([--agent AGENT]... | --all-agents) [--dry-run]
 skills undeploy KEY... ([--agent AGENT]... | --all-agents) [--dry-run]
 ```
 
-Repeat the flag for several agents (`--agent a --agent b`; `-a` also works here); `--agent a b` would read `b` as a skill key. If `--all-agents` is also given, it wins. The agent must be configured (`skills agents list`). Each link is named after the skill's declared `name`. A dry run prints one line per action and a total:
+Repeat the flag for several agents (`--agent a --agent b`; `-a` also works here); `--agent a b` would read `b` as a skill key. `--all-agents` conflicts with `--agent`. Explicit built-in agents work without registration. Each link is named after the skill's declared `name`. A dry run prints one line per action and a total:
 
 ```text
 link   claude/pdf-tools -> /path/to/root/pdf-tools

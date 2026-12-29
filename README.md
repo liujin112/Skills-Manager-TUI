@@ -85,7 +85,7 @@ See [Root backup & sync](https://yaojie-shen.github.io/Skills-Manager-TUI/guide/
 
 ![The deploy picker, Install to agents · 1 skill, over the Library tab: one checkbox per agent skills folder (Claude Code ~/.claude/skills, Codex ~/.codex/skills, Gemini CLI ~/.gemini/skills), with Claude Code and Gemini CLI ticked and 2 pending destinations](assets/screenshot-deploy.png)
 
-*The deploy picker: tick the agents whose skills folders should get a link to the skill, then Apply.*
+*The advanced picker (press `a` in the deployment menu) still lets you choose individual agents.*
 
 ![The Root backup dialog over the Library tab: Backed up, Everything is current, auto sync on; LOCAL clean with 0 to push, REMOTE branch main with 0 to pull; the actions Sync now (recommended), Check remote, Push only, Pull only, Configure remote and branch, and Turn off auto sync](assets/screenshot-backup.png)
 
@@ -102,10 +102,31 @@ See [Root backup & sync](https://yaojie-shen.github.io/Skills-Manager-TUI/guide/
 - **The network.** `skills` connects only through `git` and `curl`: to reach a skill's remote source, and to reach your sync remote once Git sync is set up.
 - **Git sync.** It stays off until you set it up with `skills sync configure URL --branch main` or with the Set up backup button in the TUI header; read [Root backup & sync](https://yaojie-shen.github.io/Skills-Manager-TUI/guide/sync/) first. The remote gets the whole Library, including its metadata and the agent list. Sync commits unignored changes across the Library, aborts a merge that conflicts and keeps the local backup commit, and never force-pushes.
 
+## Deploy and load on demand
+
+Select a skill in Library, or press `m` and use Space to pick several. Press `d` for Global, Local, Tree or Router. On a preset, press `b`. Global and Local link into both `.agents/skills` and `.claude/skills` under your home or the displayed project. Press `p` to change the project. Preview before applying. Use `u` on the same destination to undeploy.
+
+A **Router** exposes one skill that finds the best candidates for a task. A **Tree** adds branches such as `docs/review`. Pick New or add to an existing bundle. Deploy the bundle from its menu. Members stay in the Library with their resources. The client needs the `skills` CLI and access to that Library.
+
+```sh
+skills deploy hello-skill --dry-run
+skills bundle create router writing hello-skill -d "Use for drafting greetings"
+skills bundle add writing --preset daily
+skills bundle find writing "draft greetings"
+skills bundle load writing --key hello-skill
+skills --local bundle deploy writing --dry-run
+skills --local bundle deploy writing
+skills --local bundle undeploy writing
+```
+
+Open a member or entry with Enter. In a regular skill preview press `r` for raw Markdown. Press `v` and move to select text, `y` to copy, `Y` for the whole file or `p` for its path. See [deployment and clipboard options](https://yaojie-shen.github.io/Skills-Manager-TUI/guide/deployment/) for SSH, refresh and safety details.
+
+The local metadata ranking and shared branches draw on [SkillRouter](https://github.com/jax-agent/skill-router) (MIT, jax-agent) and [Skill Tree Generator](https://github.com/openBitFun/skill_tree) (MIT, Skill Tree Generator contributors). Both features are implemented in Rust here.
+
 ## Limits
 
 - macOS and Linux only; there is no Windows build.
-- In the TUI, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes installs, tag, note and preset edits, and deploys that only add or remove links, made in the current session; the CLI has no undo. Removing, updating or adopting a skill cannot be undone, nor can a deploy that also repairs a broken link or clears other entries out of an agent's folder.
+- In the TUI, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes installs, tag, note and preset edits, and advanced deployments that only add or remove links, made in the current session; the CLI has no undo. Removing, updating or adopting a skill cannot be undone, nor can a deploy that also repairs a broken link or clears other entries out of an agent's folder.
 - An update keeps your copy or the upstream copy whole; there is no per-file merge.
 - `skills repair` fixes links whose skill was moved or renamed. Other problems that Health reports, such as a link to a deleted skill, have their own commands, listed in [Health & repair](https://yaojie-shen.github.io/Skills-Manager-TUI/guide/health/).
 

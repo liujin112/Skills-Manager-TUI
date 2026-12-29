@@ -7497,11 +7497,11 @@ mod context_menu_tests {
             &mut app,
             "deployment target modal",
             &[
-                ("Tab/Shift+Tab", "list / buttons"),
-                ("Enter/Space", "select / activate"),
-                ("↑↓", "move"),
+                ("Enter", "open"),
+                ("u", "undeploy"),
                 ("p", "project path"),
-                ("Esc", "cancel"),
+                ("a", "advanced"),
+                ("Esc", "back"),
             ],
         );
         let ctx = Ctx {

@@ -55,6 +55,7 @@ pub enum Modal {
     DeploymentChoices(Box<super::name_choices::NameChoices>),
     HealthRepair(Box<super::views::health::RepairDialog>),
     Sync(Box<super::sync_picker::SyncPicker>),
+    AdvancedTargets(Box<super::deploy_picker::AgentPicker>),
     DeployTargets(Box<super::deploy_picker::DeployPicker>),
     PresetSkills(Box<SearchView>),
     Batch(Box<super::batch::Batch>),
@@ -852,6 +853,7 @@ impl Modal {
             Modal::Sync(p) => p.hints(),
             Modal::Batch(p) => p.hints(),
             Modal::Repository(p) => p.hints(),
+            Modal::AdvancedTargets(p) => p.hints(),
             Modal::DeployTargets(p) => p.hints(),
             Modal::Message {
                 return_to: Some(_), ..
@@ -928,6 +930,7 @@ impl Modal {
             Self::Sync(p) => p.footer_help(),
             Self::Batch(p) => p.footer_help(),
             Self::Repository(p) => p.footer_help(),
+            Self::AdvancedTargets(p) => p.footer_help(),
             Self::DeployTargets(p) => p.footer_help(),
             Self::Input { hint, .. } => Help::new(self.hints()).detail(hint.as_str()),
             Self::Message {
@@ -970,6 +973,7 @@ impl Modal {
             Modal::Sync(p) => p.paste(text),
             Modal::Batch(picker) => picker.paste(text),
             Modal::Repository(picker) => picker.paste(text, ctx),
+            Modal::AdvancedTargets(p) => p.paste(text),
             Modal::DeployTargets(p) => p.paste(text),
             Modal::Input { input, .. } => match input.paste(text) {
                 Ok(_) => vec![],
@@ -1010,6 +1014,7 @@ impl Modal {
             Modal::PresetSkills(view) => view.handle_key(k, ctx),
             Modal::Batch(p) => p.key(k, ctx),
             Modal::Repository(p) => p.key(k, ctx),
+            Modal::AdvancedTargets(p) => p.key(k, ctx),
             Modal::DeployTargets(p) => p.key(k, ctx),
             Modal::Message {
                 kind: MessageKind::RepairResults | MessageKind::MigrationRecovery,
@@ -1336,6 +1341,7 @@ impl Modal {
             Modal::PresetSkills(view) => view.handle_mouse(m, ctx),
             Modal::Batch(p) => p.mouse(m, ctx),
             Modal::Repository(p) => p.mouse(m, ctx),
+            Modal::AdvancedTargets(p) => p.mouse(m, ctx),
             Modal::DeployTargets(p) => p.mouse(m, ctx),
             Modal::InstallComplete {
                 keys,
@@ -1527,6 +1533,7 @@ impl Modal {
             Modal::Sync(p) => p.draw(f, area, ctx),
             Modal::Batch(p) => p.draw(f, area, ctx),
             Modal::Repository(p) => p.draw(f, area, ctx),
+            Modal::AdvancedTargets(p) => p.draw(f, area, ctx),
             Modal::DeployTargets(p) => p.draw(f, area, ctx),
             Modal::Help { scroll, rect } => {
                 let lines: Vec<Line> = HELP
@@ -2439,7 +2446,17 @@ Library
   t  d  p           selected skills: tags / deploy / add to preset
   Esc               cancel multi-select; Preset actions include selections outside the filter
   u  U              check upstream / update from upstream (Git or archive sources)
+Deployment and bundles
+  d                 Global or Local links both .agents/skills and .claude/skills
+  p  u  a           project directory / undeploy selected destination / advanced targets
+  Tree / Router     select a bundle or create one. Add selected keys without linking them
+  Enter  x          open branch, entry, index or member / remove member from this branch
+  r                 open raw SKILL.md from a skill preview
+  v  arrows  y      mark, extend the selection and copy it. Without a mark, copy everything
+  Y  p              copy full Markdown / file path
+  o  s              send via OSC 52 (check paste) / save privately to a temporary file
 Tags / Presets
+  b                 deploy or bundle the selected preset
   a                 Actions for the selected group or skill
   c                 create a group
   /                 filter names on the left or skills on the right

@@ -2208,6 +2208,12 @@ impl View for SearchView {
                 _ => {}
             },
             Focus::Preview => match k.code {
+                KeyCode::Char('r') => {
+                    if let Some(record) = self.selected(ctx) {
+                        self.overlay.open(record.key.clone());
+                        self.overlay.open_raw(record.path.join("SKILL.md"));
+                    }
+                }
                 KeyCode::Char('e') => {
                     if let Some(record) = self.selected(ctx) {
                         self.overlay.open(record.key.clone());
@@ -2634,6 +2640,7 @@ impl View for SearchView {
                 ("m", "multi-select"),
                 ("a", "actions"),
                 ("/", "search"),
+                ("d", "deploy"),
                 ("v", "layout"),
                 ("F2", "view"),
             ],
@@ -2646,6 +2653,7 @@ impl View for SearchView {
                 ("v", "layout"),
             ],
             Focus::Preview => &[
+                ("r", "raw / copy"),
                 ("j/k", "scroll"),
                 ("e", "expand fields"),
                 ("Esc", "back"),

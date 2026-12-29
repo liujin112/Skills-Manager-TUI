@@ -1,0 +1,463 @@
+//! One entry per bundle, even for a client that follows directory links.
+mod common;
+
+use serde_json::Value;
+use skills::ops::DownloadDir;
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+struct Fixture {
+    _temp: DownloadDir,
+    library: PathBuf,
+    home: PathBuf,
+    project: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = DownloadDir::new("bundle").unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let project = base.join("project");
+        let library = base.join("library");
+        for dir in [&home, &project, &library] {
+            fs::create_dir(dir).unwrap();
+        }
+        Self {
+            _temp: temp,
+            library,
+            home,
+            project,
+        }
+    }
+
+    fn write(&self, key: &str, name: &str, desc: &str, body: &str) {
+        let dir = self.library.join(key);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\n{body}"),
+        )
+        .unwrap();
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_skills"))
+            .env("HOME", &self.home)
+            .env("SKILLS_HOME", &self.library)
+            .current_dir(&self.project)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn fail(&self, args: &[&str]) {
+        let out = self.run(args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(!out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn router_uses_only_headers_and_direct_load_uses_the_selected_source() {
+    let f = Fixture::new();
+    f.write(
+        "one",
+        "review",
+        ">-\n  Translate letters.\n  翻译邀请函。",
+        "[guide](references/guide.md)\n",
+    );
+    f.write("two", "review", "Review invoices", "OTHER_BODY");
+    f.write("three", "mail", "Translate messages", "SECRET");
+    let source = f.library.join("one");
+    fs::create_dir(source.join("references")).unwrap();
+    fs::write(source.join("references/guide.md"), "guide").unwrap();
+    symlink(&source, f.library.join("alias")).unwrap();
+    f.ok(&[
+        "preset", "create", "pair", "--skill", "one", "--skill", "two",
+    ]);
+    f.ok(&[
+        "bundle",
+        "create",
+        "router",
+        "office",
+        "--preset",
+        "pair",
+        "alias",
+        "three",
+        "-d",
+        "Use for correspondence",
+    ]);
+    let show = f.ok(&["bundle", "show", "office"]);
+    assert_eq!(show["members"].as_array().unwrap().len(), 3);
+    assert_eq!(show["refreshed"], 0);
+    let matched = f.ok(&["bundle", "find", "office", "请帮我翻译邀请函"]);
+    let first = &matched["hits"][0];
+    assert_eq!(first["description"], "Translate letters. 翻译邀请函。");
+    assert_eq!(first["path"], source.join("SKILL.md").to_str().unwrap());
+    assert_eq!(
+        f.ok(&["bundle", "find", "office", "translate letters"])["hits"][0]["path"],
+        first["path"]
+    );
+    assert_eq!(
+        f.ok(&["bundle", "find", "office", "use review", "--limit", "1"])["status"],
+        "ambiguous"
+    );
+    for task in ["", "absent", "OTHER_BODY", "SECRET"] {
+        assert_eq!(
+            f.ok(&["bundle", "find", "office", task])["status"],
+            "no-match"
+        );
+    }
+    // A body that cannot be decoded as UTF-8 cannot be used to build the index.
+    fs::write(
+        f.library.join("three/SKILL.md"),
+        b"---\nname: mail\ndescription: Dispatch\n---\n\xff",
+    )
+    .unwrap();
+    let index = f.ok(&["bundle", "show", "office"]);
+    assert_eq!(index["refreshed"], 1);
+    assert_eq!(index["unavailable"].as_object().unwrap().len(), 0);
+    let loaded = f.ok(&["bundle", "load", "office", "--key", "one"]);
+    assert_eq!(
+        loaded["content"],
+        fs::read_to_string(source.join("SKILL.md")).unwrap()
+    );
+    assert!(!loaded.to_string().contains("OTHER_BODY"));
+    let path = PathBuf::from(loaded["path"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(path.parent().unwrap().join("references/guide.md")).unwrap(),
+        "guide"
+    );
+    f.fail(&["bundle", "load", "office", "--key", "../unknown"]);
+}
+
+#[test]
+fn tree_reuses_sources_and_refreshes_affected_bundles_after_changes() {
+    let mut f = Fixture::new();
+    f.write("one", "review", "Letters", "alpha");
+    f.write("two", "files", "Organize", "beta");
+    f.ok(&[
+        "bundle",
+        "create",
+        "tree",
+        "work",
+        "one",
+        "--branch",
+        "docs/review",
+        "-d",
+        "Use for work",
+    ]);
+    f.ok(&[
+        "bundle",
+        "create",
+        "router",
+        "tools",
+        "one",
+        "-d",
+        "Use for letters",
+    ]);
+    for _ in 0..2 {
+        f.ok(&["bundle", "add", "work", "one", "two", "--branch", "storage"]);
+    }
+    assert_eq!(
+        f.ok(&["bundle", "branches", "work", "--branch", "docs"])["docs/review"],
+        1
+    );
+    assert_eq!(
+        f.ok(&["bundle", "show", "work"])["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        f.ok(&["bundle", "find", "work", "files", "--branch", "docs"])["status"],
+        "no-match"
+    );
+    f.ok(&["bundle", "remove", "work", "one", "--branch", "storage"]);
+    f.write("one", "updated", "底稿核对", "changed");
+    for name in ["tools", "work"] {
+        assert_eq!(
+            f.ok(&["bundle", "find", name, "核对"])["hits"][0]["name"],
+            "updated"
+        );
+        assert_eq!(f.ok(&["bundle", "show", name])["refreshed"], 0);
+    }
+    f.ok(&["rename", "one", "moved"]);
+    let new = f.library.with_file_name("relocated");
+    fs::rename(&f.library, &new).unwrap();
+    f.library = new;
+    for name in ["tools", "work"] {
+        let result = f.ok(&["bundle", "find", name, "updated"]);
+        assert_eq!(
+            result["hits"][0]["path"],
+            f.library.join("moved/SKILL.md").to_str().unwrap()
+        );
+        assert_eq!(result["hits"][0]["key"], "moved");
+    }
+    fs::rename(f.library.join("moved"), f.library.join("unknown")).unwrap();
+    f.write("another", "updated", "底稿核对", "unrelated");
+    let missing = f.ok(&["bundle", "find", "work", "updated"]);
+    assert_eq!(missing["status"], "no-match");
+    assert!(missing["unavailable"]["moved"].is_string());
+    f.ok(&["bundle", "remove", "work", "moved"]);
+    f.ok(&[
+        "bundle",
+        "add",
+        "work",
+        "unknown",
+        "--branch",
+        "docs/review",
+    ]);
+    assert_eq!(f.ok(&["bundle", "refresh", "work"])["refreshed"], 2);
+}
+
+#[test]
+fn deployment_is_one_link_per_directory_and_preserves_independent_members() {
+    let f = Fixture::new();
+    f.write("one", "invoice", "Prepare documents", "private body");
+    f.ok(&[
+        "bundle",
+        "create",
+        "router",
+        "office",
+        "one",
+        "-d",
+        "Use for office tasks",
+    ]);
+    let dir = f.library.join(".skills-meta/bundles/office");
+    for file in ["members.toml", "SKILL.md"] {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(!text.contains(f.library.to_str().unwrap()));
+        assert!(!text.contains("private body"));
+    }
+    f.ok(&["deploy", "one"]);
+    for (scope, base) in [(&[][..], &f.home), (&["--local"][..], &f.project)] {
+        let run = |args: &[&str]| f.ok(&[scope, args].concat());
+        let preview = run(&["bundle", "deploy", "office", "--dry-run"]);
+        assert!(!base.join(".claude/skills/office").exists());
+        assert_eq!(preview["destinations"].as_array().unwrap().len(), 2);
+        if scope.is_empty() {
+            assert_eq!(preview["notices"].as_array().unwrap().len(), 2);
+        }
+        run(&["bundle", "deploy", "office"]);
+        assert!(
+            run(&["bundle", "deploy", "office"])["actions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        for target in [".agents/skills", ".claude/skills"] {
+            let link = base.join(target).join("office");
+            assert_eq!(link.canonicalize().unwrap(), dir);
+            let files = walkdir::WalkDir::new(&link)
+                .follow_links(true)
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|e| e.file_name() == "SKILL.md")
+                .count();
+            assert_eq!(files, 1);
+            assert!(
+                fs::read_dir(&link)
+                    .unwrap()
+                    .all(|entry| !entry.unwrap().path().is_symlink())
+            );
+            let out = Command::new(env!("CARGO_BIN_EXE_skills"))
+                .env_remove("SKILLS_HOME")
+                .current_dir(&link)
+                .args(["bundle", "load", "office", "--key", "one", "--from", "."])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert!(
+                String::from_utf8(out.stdout)
+                    .unwrap()
+                    .contains("private body")
+            );
+        }
+        run(&["bundle", "undeploy", "office"]);
+        run(&["bundle", "undeploy", "office"]);
+        assert_eq!(
+            base.join(".agents/skills/invoice").is_symlink(),
+            scope.is_empty()
+        );
+    }
+    f.ok(&["undeploy", "one"]);
+    assert!(f.library.join("one/SKILL.md").exists());
+}
+
+#[test]
+fn paired_targets_are_preflighted_deduplicated_and_rolled_back() {
+    let f = Fixture::new();
+    f.write("one", "invoice", "Bills", "body");
+    let a = f.project.join(".agents/skills");
+    let b = f.project.join(".claude/skills");
+    fs::create_dir_all(b.join("invoice")).unwrap();
+    f.fail(&["--local", "deploy", "one"]);
+    assert!(!a.exists());
+    fs::remove_dir(b.join("invoice")).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o555)).unwrap();
+        let error = f.run(&["--local", "deploy", "one"]);
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!error.status.success());
+        assert!(String::from_utf8_lossy(&error.stderr).contains("Rolled back"));
+        assert!(!a.exists());
+    }
+    fs::create_dir_all(a.parent().unwrap()).unwrap();
+    symlink(&b, &a).unwrap();
+    let deployed = f.ok(&["--local", "deploy", "one"]);
+    assert_eq!(deployed["destinations"].as_array().unwrap().len(), 1);
+    f.ok(&["--local", "undeploy", "one"]);
+    assert!(a.is_symlink());
+    fs::remove_file(&a).unwrap();
+    symlink(&f.home, &a).unwrap();
+    f.fail(&["--local", "deploy", "one"]);
+    assert!(!f.home.join("invoice").exists());
+    assert!(!b.join("invoice").exists());
+}
+
+#[test]
+fn unsafe_branches_alias_cycles_and_name_collisions_never_replace_data() {
+    let f = Fixture::new();
+    f.write("one", "invoice", "Bills", "body");
+    symlink("loop", f.library.join("loop")).unwrap();
+    symlink(&f.home, f.library.join("escape")).unwrap();
+    fs::write(f.home.join("SKILL.md"), "---\nname: outside\n---\n").unwrap();
+    for key in ["../outside", "loop", "escape", ".skills-meta/bundles/work"] {
+        f.fail(&[
+            "bundle",
+            "create",
+            "tree",
+            "work",
+            key,
+            "-d",
+            "Use for work",
+        ]);
+    }
+    f.fail(&[
+        "bundle",
+        "create",
+        "tree",
+        "work",
+        "one",
+        "--branch",
+        "work/../docs",
+        "-d",
+        "Use for docs",
+    ]);
+    f.fail(&[
+        "bundle",
+        "create",
+        "tree",
+        "invoice",
+        "one",
+        "-d",
+        "Use for invoices",
+    ]);
+    f.ok(&[
+        "bundle",
+        "create",
+        "tree",
+        "work",
+        "one",
+        "-d",
+        "Use for work",
+    ]);
+    f.fail(&[
+        "bundle",
+        "create",
+        "router",
+        "work",
+        "one",
+        "-d",
+        "Use for work",
+    ]);
+    assert!(f.home.join("SKILL.md").exists());
+}
+
+#[test]
+fn manager_update_is_visible_on_next_query_in_each_bundle() {
+    use skills::{
+        Workspace,
+        ops::{
+            git,
+            install::{self, InstallRef},
+            update::{self, Take, UpdateSession},
+        },
+    };
+    let f = Fixture::new();
+    let source = &f.project;
+    git(&["init", "--initial-branch=main"], Some(source)).unwrap();
+    let commit = |description: &str| {
+        fs::write(
+            source.join("SKILL.md"),
+            format!("---\nname: letter\ndescription: {description}\n---\nBody {description}"),
+        )
+        .unwrap();
+        git(&["add", "SKILL.md"], Some(source)).unwrap();
+        git(
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                description,
+            ],
+            Some(source),
+        )
+        .unwrap();
+    };
+    commit("original");
+    let mut ws = Workspace::open(&f.library).unwrap();
+    ws.config.agents.clear();
+    install::install(
+        &ws,
+        &InstallRef::Git {
+            url: source.display().to_string(),
+            branch: Some("main".into()),
+            subpath: None,
+        },
+        Some("one"),
+    )
+    .unwrap();
+    for kind in ["router", "tree"] {
+        f.ok(&["bundle", "create", kind, kind, "one", "-d", "Write letters"]);
+    }
+    commit("replacement");
+    let prepared = UpdateSession::default()
+        .prepare(&ws.inventory().unwrap(), "one", &mut |_| {})
+        .unwrap();
+    update::apply(&ws, &prepared, Take::Upstream, &Default::default()).unwrap();
+    for name in ["router", "tree"] {
+        assert_eq!(
+            f.ok(&["bundle", "find", name, "replacement"])["hits"][0]["key"],
+            "one"
+        );
+        assert_eq!(
+            f.ok(&["bundle", "find", name, "original"])["status"],
+            "no-match"
+        );
+        assert!(
+            f.ok(&["bundle", "load", name, "--key", "one"])["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("Body replacement")
+        );
+    }
+}

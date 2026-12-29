@@ -5,6 +5,55 @@ description: "Preview and manage Library links in Agent directories."
 
 import DocsTuiCapture from '../../../components/DocsTuiCapture.astro';
 
+## Deploy to both directories
+
+In Library, highlight one skill or use `m` and Space to select several. Press `d`. On a preset, press `b` to use all its current members.
+
+- **Global** links each selected skill in both `~/.agents/skills` and `~/.claude/skills`.
+- **Local** uses the two directories under the displayed project. Press `p` to change it. The initial project is the launch directory or the explicit `--project DIR`. A nested directory stays selected even inside a Git repository.
+- **Tree** and **Router** open the bundle list. Adding skills here changes membership only.
+- To keep choosing individual Agent directories, press `a` in the deployment menu.
+
+Check the preview and press `y` to confirm. To remove the links later, highlight Global or Local and press `u`. A directory linked to its peer is handled once. A conflicting entry or a link outside the pair stops deployment. The manager tries to roll back changes if a later write fails and lists anything it could not restore.
+
+```sh
+skills deploy hello-skill --dry-run
+skills deploy hello-skill
+skills --project ./demo deploy hello-skill
+skills --project ./demo undeploy hello-skill
+```
+
+## One entry for many skills
+
+Choose a **Router** to search by task, or a **Tree** to organize the same search into branches. Select New, enter a skill name and describe when the client should use the bundle. For a Tree, enter a branch such as `docs/review` or leave it empty. In an existing bundle, use **Add** in the desired branch. Use `x` on a member to remove it from that branch. Select **Deploy Global** or **Deploy Local** inside the bundle to link its single entry. Previously installed individual skills stay in place and appear in the preview.
+
+```sh
+skills bundle create router writing hello-skill -d "Use for drafting greetings"
+skills bundle create tree office --preset daily --branch docs/review -d "Use for office tasks"
+skills bundle add office hello-skill --branch docs/letters
+skills bundle branches office --branch docs
+skills bundle show office
+skills bundle find office "draft greetings" --branch docs
+skills bundle load office --key hello-skill
+skills bundle deploy office --dry-run
+skills bundle deploy office
+skills bundle remove office hello-skill --branch docs/letters
+skills bundle refresh office
+skills bundle undeploy office
+```
+
+A preset supplies a snapshot. To include new members, run `bundle add NAME --preset PRESET` again. One source can serve several branches or bundles. Omitting `--branch` on removal drops the key from every branch. No member files or member symlinks appear below the deployed entry.
+
+The client needs access to `skills` and the Library. In a deployed entry directory, add `--from .` to `find`, `branches` or `load` to resolve the right Library even if the shell uses a different default. Matching uses original names and descriptions, English words and neighboring Chinese characters. An exact name takes priority. For tied matches, choose the specific Library key. If the key is known, load it directly. Resolve scripts and references next to the returned source file.
+
+`find` and `show` check file identities for members only and refresh changed headers. `load` reads the current source directly. `skills rename` maintains references. If someone moves a file by hand, add the new key and remove the unavailable one. After moving a Library, refresh the bundle and recreate deployment links pointing to the old root. Keep `.skills-meta/bundles` with the Library. The local `.skills-meta/.bundle-cache` is disposable and excluded from Skills Manager Git sync.
+
+## Read and copy Markdown
+
+Press `r` in a skill preview, or open a bundle entry, index or member with Enter. Use the arrows, Page Up, Page Down, Home and End. Press `v` to mark a character, move to extend the selection and press `y` to copy. Without a mark, `y` copies everything. `Y` always copies the full file and `p` copies its path. Esc clears a mark or returns to the previous view.
+
+The reader uses `pbcopy`, `wl-copy` or `xclip`. If that fails, `s` saves the requested text to a private temporary file. Remove the file when finished. Over SSH, `o` sends the text to the terminal via OSC 52. Only use it with a trusted terminal. Check by pasting because terminals can block or truncate clipboard requests.
+
 ## Inspect targets
 
 ```sh
@@ -47,7 +96,7 @@ link   claude/hello-skill -> /path/to/library/hello-skill
 applied 1 change(s)
 ```
 
-Use at least one `--agent`, or use `--all-agents` for every configured Agent. These options cannot be combined. Explicit built-in Agent names use the same destination as the TUI picker without requiring registration. `--all-agents` excludes unconfigured catalog entries.
+For advanced deployment, use at least one `--agent`, or use `--all-agents` for every configured Agent. These options cannot be combined. Explicit built-in Agent names use the same destination as the TUI picker without requiring registration. `--all-agents` excludes unconfigured catalog entries.
 
 Remove a managed link without deleting the Library skill:
 

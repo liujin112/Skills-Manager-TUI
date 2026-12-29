@@ -36,7 +36,8 @@ Uppercase terms are placeholders. Prefix each command in the table with `skills`
 | Tags | `tag add/remove/set KEY [TAGS…]`, `tag list [KEY]`, `tag create NAME`, `tag describe NAME [TEXT]`, `tag color NAME [COLOR]`, `tag rename OLD NEW [--merge]`, `tag delete TAG --yes` |
 | Notes | `note get/set/clear/edit`; set accepts `KEY TEXT` or `KEY -`; edit uses `$EDITOR`; remote skills only |
 | Upstream | `accept KEY`, `check KEY/--all/--repo ALIAS`, `update KEY/--all/--repo ALIAS` |
-| Deployment | `deploy/undeploy KEYS… --agent AGENT` (repeatable), or `--all-agents`; `--dry-run` previews |
+| Deployment | `deploy/undeploy KEYS…` targets both directories. Use `--agent AGENT` (repeatable) or `--all-agents` for advanced targets. Preview with `--dry-run` |
+| Bundles | `bundle list/create/add/remove/show/refresh/branches/find/load/deploy/undeploy`. See [Agent deployment](../deployment/) |
 | Agents | `agents list/catalog/add/status/clean/remove-link/adopt-link/relink` |
 | Presets | `preset list/show/create/delete/add/remove/deploy/undeploy/describe/color`, `preset rename OLD NEW [--merge]`; deploy/undeploy take `--agent AGENT` or `--all-agents` |
 | Health | `repair [--deployment AGENT/LINK=KEY]`; `--apply` executes the plan |
