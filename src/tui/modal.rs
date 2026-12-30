@@ -130,7 +130,7 @@ pub enum Modal {
         rect: Rect,
     },
     Resolve {
-        prepared: Option<Prepared>,
+        prepared: Option<Box<Prepared>>,
         files: Vec<(String, FileChange)>,
         list: ListNav,
         default_take: Take,
@@ -764,7 +764,7 @@ impl Modal {
             Take::Upstream
         };
         Modal::Resolve {
-            prepared: Some(prepared),
+            prepared: Some(Box::new(prepared)),
             files,
             list,
             default_take,
@@ -1901,10 +1901,12 @@ impl Modal {
                         Span::styled(" → ", th.dim()),
                         Span::raw(skills::meta::short_rev(&p.to_revision).to_string()),
                         Span::styled(
-                            if p.needs_resolution() {
-                                "   local changes detected"
-                            } else {
+                            if !p.needs_resolution() {
                                 "   no local changes"
+                            } else if p.status == "missing-baseline" {
+                                "   local differs, no baseline"
+                            } else {
+                                "   local changes detected"
                             },
                             if p.needs_resolution() {
                                 th.warn()

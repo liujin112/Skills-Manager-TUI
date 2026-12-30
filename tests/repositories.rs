@@ -1659,3 +1659,193 @@ fn cli_repository_refresh_and_removal_match_tui_workflows() {
     assert!(Repository::list(&f.ws.root).unwrap().is_empty());
     assert!(f.repo.join("one/SKILL.md").exists());
 }
+
+/// Write a skill by hand and record the fixture repository as its source, so
+/// it has neither an installed revision nor a baseline.
+fn hand_written_with_source(f: &Fixture, name: &str, body: &str) -> PathBuf {
+    let dir = f.ws.skill_path(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: Sample skill\n---\n{body}\n"),
+    )
+    .unwrap();
+    let url = format!("file://{}", f.repo.display());
+    let out = skills_cli(
+        f,
+        &[
+            "set-source",
+            name,
+            &url,
+            "--branch",
+            "main",
+            "--subpath",
+            name,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    dir
+}
+
+fn skills_cli(f: &Fixture, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_skills"))
+        .env("HOME", f.dir.join("fake-home"))
+        .arg("--root")
+        .arg(&f.ws.root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn update_report(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+#[test]
+fn update_keeps_differing_content_without_a_baseline_until_a_side_is_chosen() {
+    let f = Fixture::new();
+    f.put("notes", "notes", "upstream text");
+    std::fs::write(f.repo.join("notes/shared.md"), "same on both sides").unwrap();
+    f.commit();
+    let dir = hand_written_with_source(&f, "notes", "my own text");
+    std::fs::write(dir.join("shared.md"), "same on both sides").unwrap();
+    std::fs::write(dir.join("mine.md"), "only here").unwrap();
+    let content = directory_fingerprint(&dir);
+    let meta = f.ws.meta.load("notes").unwrap();
+    let assert_untouched = || {
+        assert_eq!(directory_fingerprint(&dir), content);
+        assert_eq!(f.ws.meta.load("notes").unwrap(), meta);
+    };
+
+    for (args, succeeds, result) in [
+        (vec!["update", "notes"], false, "needs-resolution"),
+        (vec!["update", "notes", "--dry-run"], true, "dry-run"),
+    ] {
+        let out = skills_cli(&f, &args);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.success(), succeeds, "{args:?}: {text}");
+        assert!(text.contains(result), "{text}");
+        for file in ["SKILL.md", "mine.md"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.split_whitespace().eq(["differs", file])),
+                "{args:?} must name {file}: {text}"
+            );
+        }
+        assert!(!text.contains("shared.md"), "{text}");
+        assert_untouched();
+    }
+
+    let out = skills_cli(&f, &["--json", "update", "notes"]);
+    assert!(!out.status.success());
+    let report = update_report(&out);
+    assert_eq!(report[0]["result"], "needs-resolution");
+    assert_eq!(report[0]["status"], "missing-baseline");
+    assert_eq!(
+        report[0]["files"],
+        serde_json::json!({
+            "SKILL.md": "differs", "mine.md": "differs", "shared.md": "unchanged"
+        })
+    );
+    assert_untouched();
+
+    let out = skills_cli(&f, &["--json", "update", "notes", "--take", "local"]);
+    assert!(out.status.success());
+    assert_eq!(update_report(&out)[0]["result"], "skipped-local");
+    assert_untouched();
+
+    let out = skills_cli(&f, &["--json", "update", "notes", "--take", "upstream"]);
+    assert!(out.status.success());
+    assert_eq!(update_report(&out)[0]["result"], "updated");
+    assert_eq!(
+        directory_fingerprint(&dir),
+        directory_fingerprint(&f.repo.join("notes"))
+    );
+    let snap = f.ws.scan().unwrap();
+    let record = snap.get("notes").unwrap();
+    assert_eq!(record.status, SkillStatus::Repository);
+    assert!(record.source.as_ref().unwrap().revision().is_some());
+}
+
+#[test]
+fn update_records_a_baseline_without_asking_when_content_matches_upstream() {
+    let f = Fixture::new();
+    f.put("notes", "notes", "same text");
+    f.commit();
+    hand_written_with_source(&f, "notes", "same text");
+
+    let out = skills_cli(&f, &["--json", "update", "notes"]);
+    assert!(out.status.success());
+    assert_eq!(update_report(&out)[0]["result"], "updated");
+    let snap = f.ws.scan().unwrap();
+    let record = snap.get("notes").unwrap();
+    assert_eq!(record.status, SkillStatus::Repository);
+    assert!(record.source.as_ref().unwrap().revision().is_some());
+
+    let out = skills_cli(&f, &["--json", "update", "notes"]);
+    assert!(out.status.success());
+    assert_eq!(update_report(&out)[0]["result"], "up-to-date");
+}
+
+#[test]
+fn update_all_updates_clean_skills_and_reports_one_without_a_baseline() {
+    let f = Fixture::new();
+    f.put("clean", "clean", "v1");
+    f.put("notes", "notes", "upstream text");
+    f.commit();
+    install_all(&f, "example", &["clean"]);
+    f.put("clean", "clean", "v2");
+    f.commit();
+    let dir = hand_written_with_source(&f, "notes", "my own text");
+    let content = directory_fingerprint(&dir);
+
+    let out = skills_cli(&f, &["--json", "update", "--all"]);
+    assert!(!out.status.success());
+    let results: BTreeMap<_, _> = update_report(&out)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["skill"].as_str().unwrap().to_string(),
+                entry["result"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        results,
+        BTreeMap::from([
+            ("notes".to_string(), "needs-resolution".to_string()),
+            ("repos/example/clean".to_string(), "updated".to_string()),
+        ])
+    );
+    assert_eq!(directory_fingerprint(&dir), content);
+    assert_eq!(
+        directory_fingerprint(&f.ws.skill_path("repos/example/clean")),
+        directory_fingerprint(&f.repo.join("clean"))
+    );
+}
+
+#[test]
+fn update_asks_when_only_a_symlink_differs() {
+    let f = Fixture::new();
+    f.put("notes", "notes", "same text");
+    f.commit();
+    let dir = hand_written_with_source(&f, "notes", "same text");
+    std::os::unix::fs::symlink("SKILL.md", dir.join("README.md")).unwrap();
+
+    let out = skills_cli(&f, &["--json", "update", "notes"]);
+    assert!(!out.status.success());
+    let report = update_report(&out);
+    assert_eq!(report[0]["result"], "needs-resolution");
+    assert_eq!(report[0]["files"]["README.md"], "differs");
+    assert_eq!(
+        std::fs::read_link(dir.join("README.md")).unwrap(),
+        PathBuf::from("SKILL.md")
+    );
+}

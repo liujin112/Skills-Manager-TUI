@@ -114,7 +114,7 @@ pub struct Prepared {
     pub status: String,
     /// Newly discovered sources are informational; updating never installs them.
     pub new_skills: Vec<String>,
-    /// relative path -> classification (only when the skill is modified locally)
+    /// relative path -> classification (only when the update needs a resolution)
     pub files: BTreeMap<String, FileChange>,
     #[serde(skip)]
     pub upstream_dir: PathBuf,
@@ -128,11 +128,15 @@ pub struct Prepared {
     expected_meta: Box<crate::meta::SkillMeta>,
     #[serde(skip)]
     expected_hash: String,
+    #[serde(skip)]
+    needs_resolution: bool,
 }
 
 impl Prepared {
+    /// Whether applying the update could discard local content, so the caller
+    /// has to choose a side first.
     pub fn needs_resolution(&self) -> bool {
-        self.status == "modified"
+        self.needs_resolution
     }
     pub fn cleanup(&self) {
         let _ = std::fs::remove_dir_all(&self.workdir);
@@ -292,6 +296,7 @@ impl UpdateSession {
                 expected_name,
                 expected_meta: Box::new(meta),
                 expected_hash,
+                needs_resolution: false,
             });
         }
         self.acquire(&source, progress)?;
@@ -362,6 +367,16 @@ impl UpdateSession {
         let upstream_dir = work.join("upstream");
         copy_dir(&upstream_src, &upstream_dir)?;
         let _ = std::fs::remove_dir_all(upstream_dir.join(".git"));
+        let needs_resolution = match status {
+            SkillStatus::Modified => true,
+            // Without a baseline, local edits only show as a difference from
+            // upstream. At the recorded revision there is no update to apply.
+            SkillStatus::MissingBaseline => {
+                revision.as_ref() != Some(&to_revision)
+                    && hash_directory(&upstream_dir)? != expected_hash
+            }
+            _ => false,
+        };
 
         let mut prepared = Prepared {
             skill: key.to_string(),
@@ -376,12 +391,14 @@ impl UpdateSession {
             expected_name,
             expected_meta: Box::new(meta),
             expected_hash,
+            needs_resolution,
         };
 
-        if status == SkillStatus::Modified {
+        if needs_resolution {
             // Providers with version history can recover a three-way baseline;
             // otherwise differences remain unclassified.
-            if let Some(rev) = &revision
+            if status == SkillStatus::Modified
+                && let Some(rev) = &revision
                 && crate::ops::source::checkout_revision(&reference, &source_tree, rev)?
             {
                 let base_src = if sub.is_empty() {
@@ -407,6 +424,7 @@ impl UpdateSession {
     }
 }
 
+/// Files and symlinks below `dir`, covering the same entries as its content hash.
 fn list_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut m = BTreeMap::new();
     if !dir.is_dir() {
@@ -418,14 +436,20 @@ fn list_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         .filter_entry(|e| !is_ignored_name(&e.file_name().to_string_lossy()))
     {
         let entry = entry?;
-        if entry.file_type().is_file() {
-            let rel = entry
-                .path()
-                .strip_prefix(dir)?
-                .to_string_lossy()
-                .into_owned();
-            m.insert(rel, std::fs::read(entry.path())?);
-        }
+        let content = if entry.file_type().is_symlink() {
+            let target = std::fs::read_link(entry.path())?;
+            format!("->{}", target.to_string_lossy()).into_bytes()
+        } else if entry.file_type().is_file() {
+            std::fs::read(entry.path())?
+        } else {
+            continue;
+        };
+        let rel = entry
+            .path()
+            .strip_prefix(dir)?
+            .to_string_lossy()
+            .into_owned();
+        m.insert(rel, content);
     }
     Ok(m)
 }

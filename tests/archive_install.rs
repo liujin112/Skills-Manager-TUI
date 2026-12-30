@@ -620,6 +620,44 @@ fn archive_update_retains_local_resolution_and_revalidates_before_publish() {
 }
 
 #[test]
+fn archive_without_a_baseline_asks_only_when_upstream_changed() {
+    let fixture = Fixture::new();
+    let server = HttpArchive::new(zip_archive("v1"));
+    fixture.json(&[
+        "install",
+        &server.url("/bundle.zip"),
+        "--repo-alias",
+        "tools",
+        "--source-name",
+        "Downloaded tools",
+        "--subpath",
+        "bundle/skills/review",
+    ]);
+    let key = "repos/tools/review";
+    let mut meta = fixture.ws.meta.load(key).unwrap().unwrap();
+    meta.baseline = None;
+    fixture.ws.meta.save(key, &meta).unwrap();
+    let file = fixture.ws.skill_path(key).join("SKILL.md");
+    let local = skill("review", "local edits");
+    std::fs::write(&file, &local).unwrap();
+
+    assert_eq!(
+        fixture.json(&["update", key])[0]["result"],
+        "up-to-date",
+        "there is no newer content to choose"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), local);
+
+    server.replace(zip_archive("v2"));
+    let output = fixture.cli(&["update", key]);
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[0]["result"], "needs-resolution");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), local);
+    assert_eq!(fixture.ws.meta.load(key).unwrap(), Some(meta));
+}
+
+#[test]
 fn archive_cli_rejects_git_branch_without_installing() {
     let fixture = Fixture::new();
     let server = HttpArchive::new(zip_archive("v1"));

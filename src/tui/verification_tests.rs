@@ -682,3 +682,125 @@ fn undo_preview_keeps_the_displayed_verified_snapshot() {
     assert!(app.verification_attempted);
     assert!(app.modal.is_some());
 }
+
+#[test]
+fn update_dialog_defaults_to_local_when_no_baseline_is_recorded() {
+    let temp = skills::ops::DownloadDir::new("update-without-baseline-ui").unwrap();
+    let root = temp.path().join("root");
+    let upstream = temp.path().join("upstream");
+    std::fs::create_dir_all(&root).unwrap();
+    Config {
+        agents: vec![],
+        ..Default::default()
+    }
+    .save(&root)
+    .unwrap();
+    for (directory, body) in [(root.join("notes"), "mine"), (upstream.clone(), "theirs")] {
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("SKILL.md"),
+            format!("---\nname: notes\ndescription: Sample skill\n---\n{body}\n"),
+        )
+        .unwrap();
+    }
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    git(&upstream, &["add", "."]);
+    git(
+        &upstream,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Sample",
+        ],
+    );
+    let ws = Workspace::open(&root).unwrap();
+    let reference = skills::ops::install::parse_ref(
+        &format!("file://{}", upstream.display()),
+        Some("main"),
+        None,
+    )
+    .unwrap();
+    skills::ops::install::set_source(&ws, "notes", &reference).unwrap();
+    let (tx, _rx) = channel();
+    let mut app = App::new_with_launch_directory(ws, tx, Some(&root)).unwrap();
+    let prepare = |app: &mut App| {
+        let snap = app.ws.inventory().unwrap();
+        let prepared = skills::ops::update::prepare(&app.ws, &snap, "notes");
+        app.on_task(7, TaskOutput::Prepared("notes".into(), prepared))
+    };
+
+    let Some(Action::OpenModal(modal)) = prepare(&mut app).pop() else {
+        panic!("differing content must open the update dialog")
+    };
+    app.modal = Some(*modal);
+    let warning = "local differs, no baseline";
+    for width in [80, 60] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let lines: Vec<String> = (0..24)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        for (text, shown) in [
+            (warning, true),
+            ("Keep local whole skill", true),
+            ("differs           SKILL.md", true),
+            ("no local changes", false),
+            ("local changes detected", false),
+        ] {
+            assert_eq!(
+                lines.iter().any(|line| line.contains(text)),
+                shown,
+                "{text:?} at width {width}: {lines:#?}"
+            );
+        }
+        let y = lines
+            .iter()
+            .position(|line| line.contains(warning))
+            .unwrap();
+        let x = lines[y].split(warning).next().unwrap().chars().count();
+        assert_eq!(
+            Some(buffer[(x as u16, y as u16)].fg),
+            app.settings.theme.warn().fg
+        );
+    }
+
+    // Closing the dialog removes its download.
+    for action in app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)) {
+        app.apply(action);
+    }
+    assert!(app.modal.is_none());
+
+    // The preselected choice keeps the local copy; the other one replaces it.
+    let content = |app: &App| std::fs::read_to_string(app.ws.root.join("notes/SKILL.md")).unwrap();
+    for (choice, expected) in [(None, "mine"), (Some(KeyCode::Char('u')), "theirs")] {
+        let Some(Action::OpenModal(mut modal)) = prepare(&mut app).pop() else {
+            panic!("differing content must open the update dialog")
+        };
+        let ctx = Ctx {
+            ws: &app.ws,
+            snap: &app.snap,
+            settings: &app.settings,
+        };
+        if let Some(code) = choice {
+            modal.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &ctx);
+        }
+        let actions = modal.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx);
+        for action in actions {
+            if let Action::Write(write) = action {
+                write(&app.ws).unwrap();
+            }
+        }
+        assert!(content(&app).contains(expected), "{}", content(&app));
+    }
+    assert!(matches!(
+        prepare(&mut app).as_slice(),
+        [Action::Toast(message)] if message.contains("up to date")
+    ));
+}

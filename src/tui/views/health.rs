@@ -619,8 +619,9 @@ impl HealthView {
             }
             SkillStatus::MissingBaseline => {
                 lines.push(text(
-                    "The metadata has no baseline hash, which happens when it was written by \
-                     hand, so local changes cannot be detected until one is recorded."
+                    "The metadata has no baseline hash, which happens when a source was added \
+                     later or the metadata was written by hand. Local changes cannot be \
+                     detected, so an update asks before it replaces different content."
                         .into(),
                 ));
                 lines.push(kv(
@@ -630,7 +631,9 @@ impl HealthView {
                 ));
                 source_line(&mut lines);
                 actions.push(action(
-                    "Accept the current content hash as the baseline.".into(),
+                    "Accept the current content as the baseline. Later updates then replace it \
+                     without asking."
+                        .into(),
                 ));
             }
             SkillStatus::Local | SkillStatus::Repository => {

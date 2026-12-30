@@ -370,7 +370,7 @@ pub struct UpdateArgs {
     pub skill: Option<String>,
     #[arg(long, conflicts_with = "skill")]
     pub all: bool,
-    /// Which side wins for a locally modified skill: local | upstream
+    /// Which copy to keep when an update would replace local content: local | upstream
     #[arg(long)]
     pub take: Option<Take>,
     /// Removed: updates now require one choice for the whole skill
@@ -1725,7 +1725,7 @@ fn cmd_update(ctx: &Ctx, a: UpdateArgs) -> Result<()> {
                     .map(skills::meta::short_rev)
                     .unwrap_or("-")
             );
-            if result == "needs-resolution" || (result == "dry-run" && e["status"] == "modified") {
+            if result == "needs-resolution" || result == "dry-run" {
                 if let Some(files) = e["files"].as_object() {
                     for (f, c) in files {
                         if c != "unchanged" {
