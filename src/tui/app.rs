@@ -795,13 +795,12 @@ impl App {
                 if outcome.accepted {
                     if let Some(status) = displayed {
                         if let Some(Modal::Sync(picker)) = self.modal.as_mut() {
-                            picker.set_status(status.clone(), None);
+                            picker.set_status(Some(status), self.sync.presentation(), None);
                         }
                     } else if let Some(message) = error
                         && let Some(Modal::Sync(picker)) = self.modal.as_mut()
                     {
-                        picker.set_checking(false);
-                        picker.set_error(message.clone());
+                        picker.set_status(None, self.sync.presentation(), Some(message.clone()));
                     }
                     if outcome.needs_validation {
                         self.refresh_sync_status(false, ProbeReason::Mutation);
@@ -1009,14 +1008,19 @@ impl App {
                 }
             }
             TaskOutput::Sync(request, result) => {
-                self.batch_running = false;
                 if self
                     .quit_prompt
                     .as_ref()
                     .is_some_and(|prompt| prompt.sync_in_progress)
                 {
                     self.quit_prompt = None;
-                    self.quit = true;
+                    if result.is_ok() {
+                        if self.tasks_running == 0 && self.pending_writes.is_empty() {
+                            self.quit = true;
+                        } else {
+                            self.quit_prompt = Some(QuitPrompt::default());
+                        }
+                    }
                 }
                 match result {
                     Ok(report) if request.dry_run => {
@@ -1025,10 +1029,21 @@ impl App {
                             snap: &self.snap,
                             settings: &self.settings,
                         };
-                        match super::sync_picker::SyncPicker::preview(&ctx, request, report) {
+                        match super::sync_picker::SyncPicker::with_status(
+                            &ctx,
+                            self.sync.status.clone(),
+                            self.sync.presentation(),
+                            self.sync.probing(),
+                            self.sync.error.clone(),
+                        )
+                        .map(|p| p.into_preview(request, report))
+                        {
                             Ok(p) => vec![Action::OpenModal(Box::new(Modal::Sync(Box::new(p))))],
                             Err(e) => vec![Action::Error(format!("{e:#}"))],
                         }
+                    }
+                    Err(error) if request.dry_run => {
+                        vec![Action::Error(format!("Root sync preview: {error:#}"))]
                     }
                     result => {
                         self.rescan();
@@ -1066,14 +1081,19 @@ impl App {
                 }
             }
             TaskOutput::AutoSync(result) => {
-                self.batch_running = false;
                 if self
                     .quit_prompt
                     .as_ref()
                     .is_some_and(|prompt| prompt.sync_in_progress)
                 {
                     self.quit_prompt = None;
-                    self.quit = true;
+                    if result.is_ok() {
+                        if self.tasks_running == 0 && self.pending_writes.is_empty() {
+                            self.quit = true;
+                        } else {
+                            self.quit_prompt = Some(QuitPrompt::default());
+                        }
+                    }
                 }
                 self.rescan();
                 match result {
@@ -1520,10 +1540,7 @@ impl App {
             return vec![];
         }
 
-        if self.quit_prompt.is_some()
-            || (self.batch_running
-                && matches!(self.modal, Some(Modal::Batch(_) | Modal::PresetSkills(_))))
-        {
+        if self.quit_prompt.is_some() || (self.batch_running && self.batch_modal_owned) {
             return vec![];
         }
         let ctx = Ctx {
@@ -1587,9 +1604,7 @@ impl App {
             let event = palette.key(k);
             return self.palette_event(event);
         }
-        if self.batch_running
-            && matches!(self.modal, Some(Modal::Batch(_) | Modal::PresetSkills(_)))
-        {
+        if self.batch_running && self.batch_modal_owned {
             return vec![];
         }
         let ctx = Ctx {
@@ -1999,9 +2014,7 @@ impl App {
             let event = palette.mouse(m);
             return self.palette_event(event);
         }
-        if self.batch_running
-            && matches!(self.modal, Some(Modal::Batch(_) | Modal::PresetSkills(_)))
-        {
+        if self.batch_running && self.batch_modal_owned {
             return vec![];
         }
         let ctx = Ctx {
@@ -2111,6 +2124,7 @@ impl App {
                 | Action::WriteMeta(_)
                 | Action::SubmitInput(_)
                 | Action::ApplyLinks { .. }
+                | Action::ConfirmLinks { .. }
                 | Action::BatchMeta(..)
                 | Action::BatchLinks { .. }
                 | Action::BackgroundWrite { .. }
@@ -2979,7 +2993,9 @@ impl App {
     fn format_sync_button(compact: &str, text: &str, expanded: bool) -> String {
         if !expanded {
             format!("[{compact}]")
-        } else if text.starts_with(compact) {
+        } else if text.starts_with(compact)
+            || (compact == Self::SYNC_BOTH_DIRECTIONS && text.starts_with('↑'))
+        {
             format!("[{text}]")
         } else {
             format!("[{compact} {text}]")
@@ -6861,10 +6877,12 @@ mod context_menu_tests {
             };
             app.modal = Some(Modal::batch_presets(vec!["sample".into()], &ctx));
             app.batch_running = true;
+            app.batch_modal_owned = true;
             draw_app(&mut app, 140, 40);
             app.handle(Msg::Mouse(event(MouseEventKind::Down(button))));
             assert!(matches!(app.modal, Some(Modal::Batch(_))));
             app.batch_running = false;
+            app.batch_modal_owned = false;
             app.modal = None;
         }
     }

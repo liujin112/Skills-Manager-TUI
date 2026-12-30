@@ -267,8 +267,8 @@ impl SyncCoordinator {
         let needs_validation = probe.library_generation != self.library_generation;
         match result {
             Ok(status) => {
-                self.probe_failures = 0;
                 if probe.remote {
+                    self.probe_failures = 0;
                     self.next_remote_probe = Instant::now() + PROBE_INTERVAL;
                 }
                 if !needs_validation {
@@ -278,9 +278,11 @@ impl SyncCoordinator {
                 self.error = None;
             }
             Err(error) => {
-                self.probe_failures = (self.probe_failures + 1).min(PROBE_RETRY_DELAYS.len());
-                self.next_remote_probe =
-                    Instant::now() + PROBE_RETRY_DELAYS[self.probe_failures - 1];
+                if probe.remote {
+                    self.probe_failures = (self.probe_failures + 1).min(PROBE_RETRY_DELAYS.len());
+                    self.next_remote_probe =
+                        Instant::now() + PROBE_RETRY_DELAYS[self.probe_failures - 1];
+                }
                 if let Some(candidate) = self.stability.as_mut() {
                     candidate.sampled_at = now;
                 }
@@ -344,7 +346,14 @@ impl SyncCoordinator {
         self.auto = match &self.auto {
             AutoState::RetryAfterProbe if !probe_can_retry(reason) => AutoState::RetryAfterProbe,
             AutoState::PausedFatal(None) => AutoState::PausedFatal(Some(Fingerprint::from(status))),
-            AutoState::PausedFatal(Some(failed)) if failed != &Fingerprint::from(status) => next,
+            AutoState::PausedFatal(Some(failed))
+                if failed.worktree != status.worktree
+                    || failed.local_revision != status.local_revision
+                    || (status.remote_checked
+                        && failed.remote_revision != status.remote_revision) =>
+            {
+                next
+            }
             AutoState::PausedFatal(_) => self.auto.clone(),
             _ => next,
         };
@@ -390,6 +399,7 @@ impl SyncCoordinator {
     }
 
     pub fn finish_manual_sync(&mut self, _success: bool) {
+        self.probe = None;
         self.run = RunState::Idle;
         let changed_during_run = self
             .claimed_generation
@@ -403,6 +413,7 @@ impl SyncCoordinator {
     }
 
     pub fn finish_auto_sync(&mut self, result: std::result::Result<(), AutoSyncDisposition>) {
+        self.probe = None;
         let was_automatic = matches!(
             self.run,
             RunState::Reconciling { automatic: true } | RunState::Publishing { automatic: true }
@@ -425,6 +436,7 @@ impl SyncCoordinator {
                 };
             }
             Err(AutoSyncDisposition::Transient) => {
+                self.stability = None;
                 self.auto = AutoState::RetryAfterProbe;
             }
             Err(AutoSyncDisposition::WorkingTreeChanged) => {
@@ -437,6 +449,7 @@ impl SyncCoordinator {
     }
 
     pub fn disable(&mut self) {
+        self.library_generation = self.library_generation.wrapping_add(1);
         self.auto = AutoState::Idle;
         self.stability = None;
     }

@@ -1185,6 +1185,8 @@ fn sync_snapshots_accept_colons_and_ignore_status_branch() {
     run(&root).unwrap();
     git(&["config", "status.branch", "true"], Some(&root.root)).unwrap();
     assert!(sync::status(&root, false).unwrap().changes.is_empty());
+    write(&root, ".skills-meta/.metadata.lock", "locked");
+    assert!(!sync::worktree_snapshot(&root).unwrap().has_local_changes);
     let lock = root.root.join(".git/skills-sync.lock");
     fs::write(&lock, "").unwrap();
     let guard = sync::MutationGuard::acquire(&root, "first").unwrap();

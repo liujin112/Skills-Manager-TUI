@@ -28,7 +28,7 @@ pub struct Settings {
     pub branch: Option<String>,
     pub enabled: bool,
 }
-#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Sync,
@@ -262,7 +262,15 @@ pub fn worktree_snapshot(ws: &Workspace) -> Result<WorktreeSnapshot> {
     let baseline = git_with_snapshot(&ws.root, &index, &objects, &["write-tree"])?
         .trim()
         .to_owned();
-    let exclusions: Vec<_> = EXCLUDES.iter().map(|p| format!(":(exclude){p}")).collect();
+    // A literal pathspec for an already ignored file makes git add fail.
+    // Use a glob that matches exactly the same leading dot.
+    let exclusions: Vec<_> = EXCLUDES
+        .iter()
+        .flat_map(|p| {
+            let path = format!(":(exclude,glob)[.]{}", p.trim_start_matches('.'));
+            [format!("{path}/**"), path]
+        })
+        .collect();
     let mut args = vec!["add", "--all", "--", "."];
     args.extend(exclusions.iter().map(String::as_str));
     git_with_snapshot(&ws.root, &index, &objects, &args)?;
