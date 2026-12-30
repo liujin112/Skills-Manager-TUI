@@ -61,6 +61,11 @@ impl AgentPicker {
         picker
     }
     fn reload(&mut self, ctx: &Ctx) {
+        let staged: std::collections::BTreeMap<_, _> = self
+            .rows
+            .iter()
+            .map(|(a, _, desired)| (a.skills_path(), *desired))
+            .collect();
         self.rows.clear();
         self.error = None;
         self.resolved_project = None;
@@ -75,7 +80,14 @@ impl AgentPicker {
                 targets::all_candidates_in(ctx.ws, self.resolved_project.as_deref(), &self.home)?;
             self.local_keys = local.iter().map(|a| a.key.clone()).collect();
             let mut agents = targets::all_candidates_in(ctx.ws, None, &self.home)?;
-            agents.extend(local);
+            agents.retain(|a| !self.local_keys.contains(&a.key));
+            let global: std::collections::BTreeSet<_> = agents
+                .iter()
+                .map(|a| (targets::product_key(a).to_owned(), a.skills_path()))
+                .collect();
+            agents.extend(local.into_iter().filter(|a| {
+                !global.contains(&(targets::product_key(a).to_owned(), a.skills_path()))
+            }));
             agents.sort_by_key(|a| {
                 (
                     targets::product_key(a).to_string(),
@@ -103,7 +115,8 @@ impl AgentPicker {
                             })
                         })
                         .count();
-                    (a, count, None)
+                    let desired = staged.get(&a.skills_path()).copied().flatten();
+                    (a, count, desired)
                 })
                 .collect();
             Ok(())
@@ -114,6 +127,15 @@ impl AgentPicker {
         self.list.first(self.rows.len());
         if self.rows.is_empty() {
             self.focus = ChoiceFocus::Apply;
+        }
+    }
+    fn mark(&self, desired: Option<bool>, count: usize) -> &'static str {
+        match desired {
+            Some(true) => "[✓]",
+            Some(false) => "[ ]",
+            None if count == self.keys.len() => "[✓]",
+            None if count > 0 => "[−]",
+            None => "[ ]",
         }
     }
     fn toggle(&mut self) {
@@ -236,6 +258,9 @@ impl AgentPicker {
     }
     pub fn key(&mut self, k: KeyEvent, ctx: &Ctx) -> Vec<Action> {
         if self.editing && k.code == KeyCode::Esc {
+            if let Some(path) = &self.resolved_project {
+                self.project.set(&path.to_string_lossy());
+            }
             self.editing = false;
             return vec![];
         }
@@ -379,11 +404,7 @@ impl AgentPicker {
                 .map(|(a, count, desired)| {
                     ListItem::new(format!(
                         "{} {} {count}/{}",
-                        if desired.unwrap_or(*count == self.keys.len()) {
-                            "[✓]"
-                        } else {
-                            "[ ]"
-                        },
+                        self.mark(*desired, *count),
                         a.display_name(),
                         self.keys.len()
                     ))
@@ -400,7 +421,13 @@ impl AgentPicker {
             );
             if self.rows.is_empty() {
                 f.render_widget(
-                    Paragraph::new("No agent destinations").style(ctx.settings.theme.dim()),
+                    Paragraph::new(self.error.as_deref().unwrap_or("No agent destinations")).style(
+                        if self.error.is_some() {
+                            ctx.settings.theme.err()
+                        } else {
+                            ctx.settings.theme.dim()
+                        },
+                    ),
                     self.list.rows,
                 );
             }
@@ -466,20 +493,16 @@ impl AgentPicker {
                     targets::product_name(a)
                 };
                 previous_product = product.to_string();
-                let mark = match desired {
-                    Some(true) => "[✓]",
-                    Some(false) => "[ ]",
-                    None if *count == self.keys.len() => "[✓]",
-                    None if *count > 0 => "[−]",
-                    None => "[ ]",
-                };
+                let mark = self.mark(*desired, *count);
                 let th = &ctx.settings.theme;
-                let location = targets::location_label(
-                    a,
-                    self.resolved_project
-                        .as_deref()
-                        .unwrap_or(std::path::Path::new("")),
-                );
+                let location = if self.local_keys.contains(&a.key) {
+                    format!("Local   {}", a.skills_path().display())
+                } else {
+                    format!(
+                        "Global  {}",
+                        skills::paths::contract_tilde(&a.skills_path())
+                    )
+                };
                 ListItem::new(Line::from(vec![
                     Span::styled(
                         format!("{mark} "),
