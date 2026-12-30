@@ -941,6 +941,33 @@ impl App {
 
     fn on_task(&mut self, id: u64, out: TaskOutput) -> Vec<Action> {
         match out {
+            TaskOutput::Failed { error, sync, batch } => {
+                if sync {
+                    self.sync.finish_manual_sync(false);
+                    self.quit_prompt = None;
+                }
+                if batch {
+                    self.batch_running = false;
+                }
+                if self.latest_scan_task == Some(id) {
+                    self.latest_scan_task = None;
+                }
+                if self.verification_task == Some(id) {
+                    self.verification_task = None;
+                    self.health.set_verifying(false);
+                    self.health.set_verification_error(Some(error.clone()));
+                }
+                if let Some(alias) = self
+                    .repository_refresh_tasks
+                    .iter()
+                    .find_map(|(alias, task)| (*task == id).then(|| alias.clone()))
+                {
+                    self.repository_refresh_tasks.remove(&alias);
+                    self.repos
+                        .inventory_result(&alias, &Err(anyhow::anyhow!(error.clone())));
+                }
+                vec![Action::Error(error)]
+            }
             TaskOutput::RepairPlan(options, result) => match result {
                 Ok(plan) => vec![Action::OpenModal(Box::new(Modal::HealthRepair(Box::new(
                     super::views::health::RepairDialog::preview(options, plan),

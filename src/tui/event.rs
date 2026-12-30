@@ -121,6 +121,11 @@ impl Task {
 pub use skills::ops::update::CheckOutput;
 
 pub enum TaskOutput {
+    Failed {
+        error: String,
+        sync: bool,
+        batch: bool,
+    },
     RepairPlan(
         skills::ops::repair::Options,
         Result<skills::ops::repair::RepairPlan>,
@@ -168,18 +173,24 @@ pub enum TaskOutput {
 pub struct InputGate {
     pause: AtomicBool,
     idle: AtomicBool,
+    error: std::sync::Mutex<Option<std::io::Error>>,
 }
 
 impl InputGate {
     /// Ask the thread to stop reading and wait until it has. The wait is what
     /// matters: a flag alone would leave a window where the thread is still in
     /// `poll`, and a keystroke meant for the editor lands in the TUI instead.
-    pub fn hold(&self) {
+    pub fn hold(&self) -> std::io::Result<()> {
         self.idle.store(false, Ordering::SeqCst);
         self.pause.store(true, Ordering::SeqCst);
         while !self.idle.load(Ordering::SeqCst) {
+            self.check()?;
             std::thread::sleep(Duration::from_millis(5));
         }
+        self.check()
+    }
+    pub fn check(&self) -> std::io::Result<()> {
+        self.error.lock().unwrap().take().map_or(Ok(()), Err)
     }
 
     pub fn release(&self) {
@@ -187,7 +198,7 @@ impl InputGate {
     }
 }
 
-pub fn spawn_input(tx: Sender<Msg>, gate: Arc<InputGate>) {
+pub fn spawn_input(tx: Sender<Msg>, gate: Arc<InputGate>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("input".into())
         .spawn(move || {
@@ -203,7 +214,11 @@ pub fn spawn_input(tx: Sender<Msg>, gate: Arc<InputGate>) {
                 match crossterm::event::poll(Duration::from_millis(100)) {
                     Ok(true) => {}
                     Ok(false) => continue,
-                    Err(_) => return,
+                    Err(error) => {
+                        *gate.error.lock().unwrap() = Some(error);
+                        let _ = tx.send(Msg::Tick);
+                        return;
+                    }
                 }
                 match crossterm::event::read() {
                     Ok(Event::Key(k))
@@ -229,14 +244,18 @@ pub fn spawn_input(tx: Sender<Msg>, gate: Arc<InputGate>) {
                         }
                     }
                     Ok(_) => {}
-                    Err(_) => return,
+                    Err(error) => {
+                        *gate.error.lock().unwrap() = Some(error);
+                        let _ = tx.send(Msg::Tick);
+                        return;
+                    }
                 }
             }
         })
-        .expect("spawn input thread");
+        .map(|_| ())
 }
 
-pub fn spawn_ticker(tx: Sender<Msg>, tick_interval: Duration) {
+pub fn spawn_ticker(tx: Sender<Msg>, tick_interval: Duration) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("ticker".into())
         .spawn(move || {
@@ -247,32 +266,65 @@ pub fn spawn_ticker(tx: Sender<Msg>, tick_interval: Duration) {
                 }
             }
         })
-        .expect("spawn ticker thread");
+        .map(|_| ())
+}
+
+// Every scheduled task has one completion, including startup and panic failures.
+fn background(
+    name: &'static str,
+    tx: Sender<Msg>,
+    run: impl FnOnce() -> Msg + Send + 'static,
+    fail: impl Fn(String) -> Msg + Send + Sync + 'static,
+) {
+    let fail = Arc::new(fail);
+    let fallback = Arc::clone(&fail);
+    let sender = tx.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+                .unwrap_or_else(|_| fallback(format!("{name} worker panicked")));
+            let _ = sender.send(result);
+        })
+    {
+        let _ = tx.send(fail(format!("cannot start {name}: {error}")));
+    }
 }
 
 pub fn spawn_sync_status(ws: Workspace, remote: bool, id: u64, tx: Sender<Msg>) {
-    std::thread::Builder::new()
-        .name("sync-status".into())
-        .spawn(move || {
-            let _ = tx.send(Msg::SyncStatus(id, skills::ops::sync::status(&ws, remote)));
-        })
-        .expect("spawn sync status thread");
+    background(
+        "sync-status",
+        tx,
+        move || Msg::SyncStatus(id, skills::ops::sync::status(&ws, remote)),
+        move |e| Msg::SyncStatus(id, Err(anyhow::anyhow!(e))),
+    );
 }
 
 pub fn spawn_file_browser(request: super::views::file_browser::Request, tx: Sender<Msg>) {
-    std::thread::Builder::new()
-        .name("file-browser".into())
-        .spawn(move || {
-            let output = super::views::file_browser::load(&request);
-            let _ = tx.send(Msg::FileBrowser(output));
-        })
-        .expect("spawn file browser thread");
+    let failed = request.clone();
+    background(
+        "file-browser",
+        tx,
+        move || Msg::FileBrowser(super::views::file_browser::load(&request)),
+        move |e| {
+            Msg::FileBrowser(super::views::file_browser::Output {
+                skill_key: failed.skill_key.clone(),
+                path: failed.path.clone(),
+                generation: failed.generation,
+                result: Err(anyhow::anyhow!(e)),
+            })
+        },
+    );
 }
 
 pub fn spawn_task(mut ws: Workspace, task: Task, id: u64, tx: Sender<Msg>) {
-    std::thread::Builder::new()
-        .name("task".into())
-        .spawn(move || {
+    let sync = task.is_root_sync() && !matches!(&task,Task::Sync(req) if req.dry_run);
+    let batch =
+        (task.is_root_operation() && !task.is_root_sync()) || matches!(task, Task::RepairApply(_));
+    background(
+        "task",
+        tx.clone(),
+        move || {
             let mut progress = |text: &str| {
                 let _ = tx.send(Msg::Progress(id, text.into()));
             };
@@ -365,9 +417,10 @@ pub fn spawn_task(mut ws: Workspace, task: Task, id: u64, tx: Sender<Msg>) {
                     TaskOutput::Prepared(key, r)
                 }
             };
-            let _ = tx.send(Msg::Task(id, Box::new(out)));
-        })
-        .expect("spawn task thread");
+            Msg::Task(id, Box::new(out))
+        },
+        move |error| Msg::Task(id, Box::new(TaskOutput::Failed { error, sync, batch })),
+    );
 }
 
 pub struct ScanOutcome {
@@ -451,9 +504,12 @@ pub fn spawn_write(
     match std::thread::Builder::new()
         .name("write".into())
         .spawn(move || {
-            let result = scope
-                .guard(&ws, "Library write")
-                .and_then(|_guard| write(&ws));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scope
+                    .guard(&ws, "Library write")
+                    .and_then(|_guard| write(&ws))
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("write worker panicked")));
             let prompt = worker_prompt.lock().expect("write prompt lock").take();
             let _ = tx.send(Msg::Task(
                 id,
@@ -702,6 +758,14 @@ mod batch_tests {
         }
     }
 
+    #[test]
+    fn worker_panic_still_sends_completion() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        background("test", tx, || panic!("injected"), |s| Msg::Progress(42, s));
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(5)),Ok(Msg::Progress(42,s)) if s.contains("panicked"))
+        );
+    }
     #[test]
     fn repository_removal_review_verifies_modifications_and_refuses_unreadable_content() {
         let tmp = skills::ops::DownloadDir::new("repository-removal-review").unwrap();
