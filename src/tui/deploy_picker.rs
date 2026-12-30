@@ -682,6 +682,15 @@ mod tests {
         picker.toggle();
         assert!(!project.join(".cursor").exists());
         assert_eq!(picker.rows[cursor].2, Some(true));
+        let original_path = picker.project.value().to_owned();
+        picker.editing = true;
+        picker.project.set("unconfirmed");
+        picker.key(key(KeyCode::Esc), &ctx);
+        assert_eq!(picker.project.value(), original_path);
+        picker.reload(&ctx);
+        assert_eq!(picker.rows[cursor].2, Some(true));
+        assert_ne!(picker.mark(Some(false), 1), picker.mark(None, 1));
+        picker.list.select(Some(cursor));
         picker.rect = Rect::new(10, 5, 70, 20);
         picker.list.rows = Rect::new(11, 8, 68, 12);
         let click = MouseEvent {

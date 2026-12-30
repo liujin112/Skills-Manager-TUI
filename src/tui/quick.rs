@@ -657,6 +657,21 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut picker = DeployPicker::new(keys.clone(), &ctx);
             assert_eq!(picker.project, project);
+            terminal.draw(|f| picker.draw(f, f.area(), &ctx)).unwrap();
+            let before = picker.page().list.selected();
+            let mouse = MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            assert!(picker.mouse(mouse, &ctx).is_empty());
+            assert_eq!(picker.page().list.selected(), before);
+            terminal
+                .draw(|f| picker.draw(f, Rect::new(0, 0, 10, 4), &ctx))
+                .unwrap();
+            assert!(picker.buttons.iter().all(|rect|rect.is_empty()));
+            assert!(picker.page().list.rows.is_empty());
             let mut press = |key| {
                 let actions = picker.key(KeyEvent::from(key), &ctx);
                 terminal.draw(|f| picker.draw(f, f.area(), &ctx)).unwrap();

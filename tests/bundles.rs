@@ -752,3 +752,15 @@ fn rename_keeps_router_members_after_name_drift() {
     f.ok(&["rename", "one", "first"]);
     assert!(fs::read_to_string(&manifest).unwrap().contains("first"));
 }
+
+#[test]
+fn router_matches_plugin_names_in_mixed_case_sentences() {
+    let f = Fixture::new();
+    f.write("doc", "ACME:Review", "Read a file", "body");
+    f.write("alternate", "other", "ACME:Review", "body");
+    f.ok(&["router", "create", "kit", "doc", "alternate", "-d", "Test"]);
+    let result = f.ok(&["router", "find", "kit", "please use acme:review"]);
+    assert_eq!(result["status"], "match");
+    assert_eq!(result["hits"][0]["key"], "doc");
+    assert_eq!(result["hits"][0]["score"], 10000);
+}

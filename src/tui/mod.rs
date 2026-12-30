@@ -188,7 +188,9 @@ fn install_panic_hook() {
     let ui = std::thread::current().id();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().id()!=ui{return;}
+        if std::thread::current().id() != ui {
+            return;
+        }
         let _ = restore(&mut std::io::stdout());
         default(info);
     }));

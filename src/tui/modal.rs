@@ -3113,6 +3113,32 @@ mod picker_tests {
     }
 
     #[test]
+    fn local_adoption_keeps_the_unregistered_project_link() {
+        let temp = skills::ops::DownloadDir::new("local-adoption").unwrap();
+        let library = temp.path().join("library");
+        let local = temp.path().join("project/.claude/skills/doc");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir(&library).unwrap();
+        std::fs::write(
+            local.join("SKILL.md"),
+            "---\nname: doc\ndescription: 调用\n---\n内容",
+        )
+        .unwrap();
+        let mut ws = skills::Workspace::open(&library).unwrap();
+        ws.config.agents.clear();
+        let Modal::ConfirmWrite {
+            write: Some(write), ..
+        } = Modal::adopt("local-claude", "doc", local.clone())
+        else {
+            panic!()
+        };
+        write(&ws).unwrap();
+        assert!(local.is_symlink());
+        assert_eq!(local.canonicalize().unwrap(), ws.root.join("doc"));
+        assert!(ws.config.agents.is_empty());
+    }
+
+    #[test]
     fn tag_rename_submit_reports_invalid_name() {
         let temp = skills::ops::DownloadDir::new("tag-rename-modal").unwrap();
         Config::default().save(temp.path()).unwrap();
