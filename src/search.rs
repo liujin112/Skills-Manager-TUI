@@ -489,8 +489,7 @@ impl TextSearcher {
         if query.trim().is_empty() {
             return (0..documents.len()).collect();
         }
-        let mut hits = self.index.query(query, cfg, dict);
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.doc.cmp(&b.doc)));
+        let hits = self.index.query(query, cfg, dict);
         let mut order: Vec<_> = hits.into_iter().map(|h| h.doc).collect();
         // Preserve navigation-list abbreviations (e.g. bndl -> bundle) after
         // the stronger indexed matches, without interpreting field syntax.
@@ -894,7 +893,7 @@ impl Index {
                 for (doc, (s, fields)) in acc.unwrap_or_default() {
                     let s = s * alt.weight;
                     let e = best.entry(doc).or_insert((0.0, Vec::new(), Vec::new()));
-                    if s > e.0 {
+                    if e.2.is_empty() || s > e.0 {
                         e.0 = s;
                         e.1 = fields;
                         e.2 = alt.terms.clone();
@@ -1194,9 +1193,7 @@ impl Searcher {
     /// Search `records` with `query`. Rebuilds the index when it does not
     /// match the given records (CLI use); the TUI indexes once per scan.
     pub fn search(&mut self, records: &[SkillRecord], query: &Query) -> Vec<Hit> {
-        if self.len != records.len() || (self.index.docs.is_empty() && !records.is_empty()) {
-            self.index(records);
-        }
+        self.index(records);
         let allowed: Vec<bool> = records.iter().map(|r| query.filter(r)).collect();
         if query.text.trim().is_empty() {
             return (0..records.len())
@@ -1389,6 +1386,14 @@ mod tests {
     use super::*;
     use crate::reconcile::SkillStatus;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn search_refreshes_same_size_records() {
+        let mut s = Searcher::new();
+        let query = Query::parse("saffron");
+        assert_eq!(s.search(&[rec("saffron", "", "", &[])], &query).len(), 1);
+        assert!(s.search(&[rec("teapot", "", "", &[])], &query).is_empty());
+    }
 
     fn rec(key: &str, desc: &str, body: &str, tags: &[&str]) -> SkillRecord {
         SkillRecord {
