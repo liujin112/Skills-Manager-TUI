@@ -11,6 +11,7 @@ use crate::tui::terminal::pty::{Output, Session};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
+#[track_caller]
 fn deadline(mut predicate: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(30);
     while !predicate() {
@@ -56,6 +57,7 @@ fn pty_fixture() -> (skills::ops::DownloadDir, Session) {
     (dir, session)
 }
 
+#[track_caller]
 fn read_until(session: &mut Session, needle: &str) -> String {
     let mut text = String::new();
     deadline(|| {
@@ -70,9 +72,23 @@ fn read_until(session: &mut Session, needle: &str) -> String {
     text
 }
 
-fn pid_file(dir: &std::path::Path, name: &str) -> i32 {
+// Keep reading while waiting, as the App does. On macOS a shell cannot run its
+// next command or exit until its output has been read.
+#[track_caller]
+fn read_while_waiting(session: &mut Session, mut predicate: impl FnMut(&mut Session) -> bool) {
+    deadline(|| {
+        session.flush();
+        session.drain();
+        predicate(session)
+    });
+}
+
+#[track_caller]
+fn pid_file(session: &mut Session, dir: &std::path::Path, name: &str) -> i32 {
     let file = dir.join(name);
-    deadline(|| std::fs::read_to_string(&file).is_ok_and(|s| s.trim().parse::<i32>().is_ok()));
+    read_while_waiting(session, |_| {
+        std::fs::read_to_string(&file).is_ok_and(|s| s.trim().parse::<i32>().is_ok())
+    });
     std::fs::read_to_string(file)
         .unwrap()
         .trim()
@@ -124,14 +140,14 @@ fn terminal_acceptance_fixture_shells_get_a_fixed_environment() {
 fn terminal_acceptance_sigkill_is_detected_without_eof_dependency() {
     let (dir, mut session) = pty_fixture();
     read_until(&mut session, "TEST> ");
-    let pid = pid_file(dir.path(), "shell-pid");
+    let pid = pid_file(&mut session, dir.path(), "shell-pid");
     let _cleanup = Cleanup(vec![pid]);
     unsafe {
         libc::kill(pid, libc::SIGKILL);
     }
     let mut status = None;
-    deadline(|| {
-        status = session.try_wait().unwrap();
+    read_while_waiting(&mut session, |s| {
+        status = s.try_wait().unwrap();
         status.is_some()
     });
     use std::os::unix::process::ExitStatusExt;
@@ -143,8 +159,8 @@ fn terminal_acceptance_forced_close_reaps_shell_but_allows_hup_ignoring_job() {
     let (dir, mut session) = pty_fixture();
     read_until(&mut session, "TEST> ");
     session.write(b"trap '' HUP; sleep 100 & echo $! > job-pid; wait\r");
-    let job = pid_file(dir.path(), "job-pid");
-    let shell = pid_file(dir.path(), "shell-pid");
+    let job = pid_file(&mut session, dir.path(), "job-pid");
+    let shell = pid_file(&mut session, dir.path(), "shell-pid");
     let _cleanup = Cleanup(vec![job, shell]);
     let start = Instant::now();
     drop(session);
@@ -162,8 +178,8 @@ fn terminal_acceptance_forced_close_ends_running_foreground_sleep() {
     let (dir, mut session) = pty_fixture();
     read_until(&mut session, "TEST> ");
     session.write(b"sh -c 'echo $$ > job-pid; exec sleep 100'\r");
-    let job = pid_file(dir.path(), "job-pid");
-    let shell = pid_file(dir.path(), "shell-pid");
+    let job = pid_file(&mut session, dir.path(), "job-pid");
+    let shell = pid_file(&mut session, dir.path(), "shell-pid");
     let _cleanup = Cleanup(vec![job, shell]);
     drop(session);
     deadline(|| !running(shell) && !running(job));
@@ -174,10 +190,10 @@ fn terminal_acceptance_natural_exit_reaps_shell_but_allows_background_job() {
     let (dir, mut session) = pty_fixture();
     read_until(&mut session, "TEST> ");
     session.write(b"sleep 100 & echo $! > job-pid; exit\r");
-    let job = pid_file(dir.path(), "job-pid");
-    let shell = pid_file(dir.path(), "shell-pid");
+    let job = pid_file(&mut session, dir.path(), "job-pid");
+    let shell = pid_file(&mut session, dir.path(), "shell-pid");
     let _cleanup = Cleanup(vec![job]);
-    deadline(|| session.try_wait().unwrap().is_some());
+    read_while_waiting(&mut session, |s| s.try_wait().unwrap().is_some());
     drop(session);
     assert_eq!(unsafe { libc::kill(shell, 0) }, -1, "shell was not reaped");
     assert!(
@@ -191,8 +207,8 @@ fn terminal_acceptance_paste_and_overflow_are_nonblocking() {
     let (dir, mut session) = pty_fixture();
     read_until(&mut session, "TEST> ");
     session.write(b"sleep 100 & echo $! > job-pid; wait\r");
-    let job = pid_file(dir.path(), "job-pid");
-    let shell = pid_file(dir.path(), "shell-pid");
+    let job = pid_file(&mut session, dir.path(), "job-pid");
+    let shell = pid_file(&mut session, dir.path(), "shell-pid");
     let _cleanup = Cleanup(vec![job, shell]);
     let start = Instant::now();
     session.write(&vec![b'x'; 200_000]);
