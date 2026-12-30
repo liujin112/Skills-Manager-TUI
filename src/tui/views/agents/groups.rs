@@ -160,7 +160,7 @@ fn toggle_filter(input: &str, key: &GroupKey) -> String {
         &query.tags
     }
     .iter()
-    .any(|name| name.eq_ignore_ascii_case(&key.name));
+    .any(|name| name == &key.name.to_lowercase());
     let mut kept: Vec<_> = tokens
         .into_iter()
         .filter(|t| !t.starts_with("preset:") && !t.starts_with("tag:") && *t != "untagged")

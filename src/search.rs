@@ -105,18 +105,21 @@ impl Query {
                 }
             } else if let Some(v) = tok.strip_prefix("agent:") {
                 if !v.is_empty() {
-                    q.agents.push(v.to_lowercase());
+                    q.agents.push(v.to_string());
                 }
             } else if let Some(v) = tok.strip_prefix("status:") {
                 if !v.is_empty() {
-                    q.statuses.push(v.to_lowercase());
+                    q.statuses.push(v.trim_end_matches('?').to_lowercase());
                 }
             } else if let Some(v) = tok.strip_prefix("source:") {
                 if !v.is_empty() {
                     q.sources.push(v.to_lowercase());
                 }
             } else if let Some(v) = tok.strip_prefix("repo:") {
-                q.repositories.push(source_query_value(v));
+                let v = source_query_value(v);
+                if !v.is_empty() {
+                    q.repositories.push(v);
+                }
             } else if tok == "untagged" {
                 q.untagged = true;
             } else {
@@ -1389,6 +1392,12 @@ mod tests {
 
     #[test]
     fn search_refreshes_same_size_records() {
+        assert!(Query::parse("repo:").is_empty());
+        assert_eq!(
+            Query::parse("status:renamed? agent:MyAgent").statuses,
+            ["renamed"]
+        );
+        assert_eq!(Query::parse("agent:MyAgent").agents, ["MyAgent"]);
         let mut s = Searcher::new();
         let query = Query::parse("saffron");
         assert_eq!(s.search(&[rec("saffron", "", "", &[])], &query).len(), 1);
