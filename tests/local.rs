@@ -281,6 +281,7 @@ fn shared_readers_observe_deployment_and_undeploy_only_once() {
 #[test]
 fn catalog_needs_no_root_and_agent_registration_preserves_global_config() {
     let f = Fixture::new("catalog");
+    std::fs::remove_dir(f.0.join("central")).unwrap();
     let catalog = success(f.cli(&["agents", "catalog", "--json"]));
     let catalog: serde_json::Value = serde_json::from_str(&catalog).unwrap();
     assert_eq!(

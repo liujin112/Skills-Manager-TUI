@@ -396,7 +396,7 @@ fn archive_subpath_preserves_wrapper_paths_and_detects_format_from_bytes() {
             .iter()
             .any(|path| path == "/download?token=user@secret")
     );
-    assert!(!requests.iter().any(|path| path == "/download?token=user"));
+    assert!(!requests.iter().any(|path| path == "/download?token=user"||path.starts_with("/download?token=user/")));
 }
 
 #[test]

@@ -1079,7 +1079,7 @@ fn declared_names_aliases_and_invalid_names_are_handled_before_install() {
 }
 
 #[test]
-fn same_folder_different_sources_require_choice_and_track_actual_link() {
+fn same_folder_different_names_deploy_without_choice_and_track_actual_link() {
     let f = Fixture::new();
     f.put("first", "review", "first");
     f.put("second", "audit", "second");

@@ -428,6 +428,20 @@ fn rejects_nested_repos_wrong_branch_and_unrelated_remote_without_overwrite() {
     write(&one, "file", "remote");
     run(&one).unwrap();
     let two = ws(&tmp.path().join("two"));
+    let unrelated = ws(&tmp.path().join("unrelated"));
+    configure(&unrelated, &repo);
+    write(&unrelated, "separate", "independent");
+    commit(&unrelated, "unrelated commit");
+    let remote_head = git(&["rev-parse", "HEAD"], Some(&repo)).unwrap();
+    let error = run(&unrelated).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("unrelated histories"),
+        "{error:#}"
+    );
+    assert_eq!(
+        git(&["rev-parse", "HEAD"], Some(&repo)).unwrap(),
+        remote_head
+    );
     write(&two, "file", "local");
     configure(&two, &repo);
     assert!(run(&two).is_err());
@@ -467,6 +481,7 @@ fn cli_operations_back_up_automatically_but_preview_is_read_only() {
         )
         .unwrap();
     run(&one).unwrap();
+    let initial = head(&one);
     let output = Command::new(env!("CARGO_BIN_EXE_skills"))
         .args([
             "--root",
@@ -485,6 +500,8 @@ fn cli_operations_back_up_automatically_but_preview_is_read_only() {
     );
     let remote_files = git(&["ls-tree", "-r", "--name-only", "HEAD"], Some(&repo)).unwrap();
     assert!(remote_files.contains(".skills-meta/"));
+    assert_ne!(initial, head(&one));
+    assert!(git(&["grep", "backed up note", "HEAD"], Some(&repo)).is_ok());
     assert_eq!(
         head(&one),
         git(&["rev-parse", "HEAD"], Some(&repo)).unwrap()
