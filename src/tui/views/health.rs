@@ -1209,7 +1209,7 @@ fn agent_description(row: &Row) -> (String, &'static str) {
             "Remove this broken link after confirmation.",
         ),
         Some(EntryState::Foreign { target }) => (
-            format!("links outside the root → {}", target.display()),
+            format!("unmanaged or invalid target → {}", target.display()),
             "Remove only the symlink, or adopt a valid skill into the root and repoint this link. Both require confirmation and preserve the external target.",
         ),
         Some(EntryState::Shadow { same_content: true }) => (

@@ -441,7 +441,7 @@ impl AgentsView {
                     let agents = data.0.config.agents.clone();
                     let project = project.clone();
                     Action::deployment(Action::WriteMeta(Box::new(move |ws| {
-                        skills::ops::targets::apply_actions(
+                        skills::ops::targets::apply_actions_for_agents(
                             ws,
                             &agents,
                             project.as_deref(),
@@ -472,7 +472,7 @@ impl AgentsView {
                         title,
                         actions.iter().map(|a| a.describe()).collect(),
                         Box::new(move |ws| {
-                            skills::ops::targets::apply_actions(
+                            skills::ops::targets::apply_actions_for_agents(
                                 ws,
                                 &agents,
                                 project.as_deref(),
@@ -2539,7 +2539,9 @@ fn entry_note(state: &EntryState) -> String {
         EntryState::Shadow {
             same_content: false,
         } => "the agent's own copy, differs".into(),
-        EntryState::Foreign { target } => format!("links outside the root → {}", target.display()),
+        EntryState::Foreign { target } => {
+            format!("unmanaged or invalid target → {}", target.display())
+        }
         EntryState::AgentOnly => "only here, not in the root".into(),
     }
 }

@@ -1526,7 +1526,8 @@ fn scoped_actions_undo_the_columns_that_changed() {
     let snap = ws.scan().unwrap();
     let agents = &ws.config.agents;
     let plan = deploy::plan_deploy(&ws, &snap, &["item".into()], &["b".into()]).unwrap();
-    let (_, intent) = skills::ops::targets::apply_actions(&ws, agents, None, &plan).unwrap();
+    let (_, intent) =
+        skills::ops::targets::apply_actions_for_agents(&ws, agents, None, &plan).unwrap();
     let intent = intent.unwrap();
     assert!(matches!(&intent,Intent::TargetDeployment{agent,..} if agent.key=="b"));
     let skills::history::Plan::Write { apply, .. } =
@@ -1543,7 +1544,8 @@ fn scoped_actions_undo_the_columns_that_changed() {
         &["a".into(), "b".into()],
     )
     .unwrap();
-    let (_, intent) = skills::ops::targets::apply_actions(&ws, agents, None, &plan).unwrap();
+    let (_, intent) =
+        skills::ops::targets::apply_actions_for_agents(&ws, agents, None, &plan).unwrap();
     let skills::history::Plan::Write { apply, .. } =
         skills::history::undo_plan(&ws, &ws.scan().unwrap(), &intent.unwrap()).unwrap()
     else {

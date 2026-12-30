@@ -640,6 +640,16 @@ pub fn set_deployed(
 /// carries the target itself, so undo never needs a persistent target registry.
 pub fn apply_actions(
     ws: &Workspace,
+    agent: &AgentConfig,
+    project: Option<&Path>,
+    actions: &[super::deploy::Action],
+) -> Result<(String, Option<crate::history::Intent>)> {
+    apply_actions_for_agents(ws, std::slice::from_ref(agent), project, actions)
+}
+
+/// Matrix actions may affect columns other than the focused agent.
+pub fn apply_actions_for_agents(
+    ws: &Workspace,
     agents: &[AgentConfig],
     project: Option<&Path>,
     actions: &[super::deploy::Action],
