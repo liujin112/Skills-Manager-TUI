@@ -412,7 +412,8 @@ impl Config {
             if existing.iter().any(|a| a.key == agent.key) {
                 anyhow::bail!("agent already configured: {}", agent.key);
             }
-            if doc.get("agents").is_none() {
+            // Config::save serializes an explicitly empty list as agents = [].
+            if doc.get("agents").is_none() || existing.is_empty() {
                 let mut entries = ArrayOfTables::new();
                 for a in existing {
                     entries.push(Self::agent_table(a));

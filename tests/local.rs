@@ -461,3 +461,31 @@ fn explicit_global_builtin_uses_picker_target_without_registration() {
     assert!(!f.0.join("fake-home/.cursor/skills/sample").exists());
     assert_eq!(std::fs::read(Config::path(&root)).unwrap(), before);
 }
+
+#[test]
+fn explicit_empty_agents_can_register_the_first_relative_directory() {
+    let f = Fixture::new("empty-agents");
+    let root = f.0.join("central");
+    skills::config::Config {
+        agents: vec![],
+        ..Default::default()
+    }
+    .save(&root)
+    .unwrap();
+    let statuses = success(f.cli(&["--json", "agents", "status"]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&statuses).unwrap(),
+        serde_json::json!([])
+    );
+    success(f.cli(&["agents", "add", "Test", "--dir", "relative"]));
+    let config = skills::config::Config::load(&root).unwrap();
+    assert_eq!(config.agent_keys(), ["Test"]);
+    assert_eq!(config.agents[0].skills_path(), f.0.join("relative"));
+    success(f.cli(&["tag", "create", "untouched"]));
+    success(f.cli(&["tag", "color", "untouched"]));
+    let tags = success(f.cli(&["--json", "tag", "list"]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&tags).unwrap()["untouched"],
+        0
+    );
+}

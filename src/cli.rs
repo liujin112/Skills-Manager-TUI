@@ -1327,7 +1327,10 @@ fn cmd_tag(ctx: &Ctx, c: TagCommand) -> Result<()> {
         }
         TagCommand::List { skill: None } => {
             let snap = ctx.ws.inventory()?;
-            let tags = snap.all_tags();
+            let mut tags = snap.all_tags();
+            for tag in &ctx.ws.config.tags {
+                tags.entry(tag.name.clone()).or_insert(0);
+            }
             ctx.out(&tags, || {
                 for (t, n) in &tags {
                     println!("{t:<20} {n}");
