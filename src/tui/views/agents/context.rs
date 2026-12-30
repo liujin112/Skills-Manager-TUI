@@ -101,8 +101,24 @@ impl AgentsView {
         let Some(row) = self.selected_row(&rows) else {
             return vec![];
         };
-        let Some(record) = row.record.filter(|_| row.linked) else {
+        if !row.linked {
             return vec![];
+        }
+        let Some(record) = row.record else {
+            let Some(report) = ctx.snap.agent(&self.scope) else {
+                return vec![];
+            };
+            return match skills::ops::deploy::Action::unlink(
+                self.scope.clone(),
+                row.name.clone(),
+                report.skills_dir.join(&row.name),
+            ) {
+                Ok(action) => vec![Action::ConfirmLinks {
+                    title: format!("Uninstall {} from {}", row.name, self.scope),
+                    actions: vec![action],
+                }],
+                Err(e) => vec![Action::Error(format!("{e:#}"))],
+            };
         };
         let Some(agent) = ctx.ws.config.agent(&self.scope).cloned() else {
             return vec![];

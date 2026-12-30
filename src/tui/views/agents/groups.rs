@@ -314,6 +314,9 @@ impl AgentsView {
         if self.focus() != Focus::Filters {
             return None;
         }
+        if matches!(k.code, KeyCode::Char('[' | ']')) {
+            return None;
+        }
         let keys = self.filter_keys();
         self.filter_cursor = self.filter_cursor.min(keys.len().saturating_sub(1));
         match k.code {
@@ -443,11 +446,30 @@ impl AgentsView {
             return vec![];
         };
         let project = self.project();
+        let mut keys = keys;
+        let total = keys.len();
+        if !full {
+            keys.retain(|key| ctx.snap.get(key).is_some_and(|r| r.status.is_present()));
+        }
+        let skipped = total - keys.len();
+        if keys.is_empty() {
+            return vec![Action::Toast(format!("Skipped {skipped} missing skills"))];
+        }
         vec![Action::deployment(Action::BatchMeta(
             Box::new({
                 let keys = keys.clone();
                 move |ws| {
-                    skills::ops::targets::set_deployed(ws, &agent, project.as_deref(), &keys, !full)
+                    let (mut message, intent) = skills::ops::targets::set_deployed(
+                        ws,
+                        &agent,
+                        project.as_deref(),
+                        &keys,
+                        !full,
+                    )?;
+                    if skipped > 0 {
+                        message.push_str(&format!(" · skipped {skipped} missing skills"));
+                    }
+                    Ok((message, intent))
                 }
             }),
             keys,
@@ -481,6 +503,9 @@ impl AgentsView {
                 _ => {}
             }
             return Some(vec![]);
+        }
+        if matches!(k.code, KeyCode::Char('[' | ']')) {
+            return None;
         }
         if self.focus() != Focus::Groups {
             return None;

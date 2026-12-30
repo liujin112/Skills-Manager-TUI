@@ -299,6 +299,7 @@ pub struct App {
     single_write_running: bool,
     batch_running: bool,
     batch_modal_owned: bool,
+    batch_origin: Tab,
     pub toasts: Toasts,
     pub history: History,
     tasks_running: usize,
@@ -453,7 +454,8 @@ impl App {
             .inventory_project
             .clone()
             .or_else(|| ws.project.clone())
-            .unwrap_or(std::env::current_dir()?);
+            .map(Ok)
+            .unwrap_or_else(std::env::current_dir)?;
         let mut agents = AgentsView::default();
         agents.discover(&local_project)?;
         let root_stamp = skills::reconcile::watch::stamp(&ws.root, &ws.config).ok();
@@ -488,6 +490,7 @@ impl App {
             single_write_running: false,
             batch_running: false,
             batch_modal_owned: false,
+            batch_origin: Tab::Search,
             history: History::default(),
             tasks_running: 0,
             root_tasks_running: BTreeSet::new(),
@@ -530,7 +533,8 @@ impl App {
             .inventory_project
             .clone()
             .or_else(|| ws.project.clone())
-            .unwrap_or(std::env::current_dir()?);
+            .map(Ok)
+            .unwrap_or_else(std::env::current_dir)?;
         skills::ops::targets::discover(ws, &project)
     }
 
@@ -1171,10 +1175,13 @@ impl App {
                 if let Some(intent) = outcome.intent {
                     self.history.record(intent);
                 }
-                self.search.batch_finished(&outcome.failed);
-                self.tags.batch_finished(&outcome.failed);
-                self.presets.batch_finished(&outcome.failed);
-                self.repos.batch_finished(&outcome.failed);
+                match self.batch_origin {
+                    Tab::Search => self.search.batch_finished(&outcome.failed),
+                    Tab::Tags => self.tags.batch_finished(&outcome.failed),
+                    Tab::Presets => self.presets.batch_finished(&outcome.failed),
+                    Tab::Repos => self.repos.batch_finished(&outcome.failed),
+                    _ => {}
+                }
                 if outcome.errors.is_empty() {
                     self.toast(outcome.message, Level::Ok);
                 } else {
@@ -2470,6 +2477,7 @@ impl App {
             // put things where it would leave them or because they went
             // somewhere else entirely. Drop the entry rather than offer a
             // change with nothing in it, and say which it was.
+            Ok(Plan::Nothing(why)) if why.starts_with("blocked: ") => vec![Action::Error(why)],
             Ok(Plan::Nothing(why)) => {
                 match dir {
                     Step::Undo => self.history.commit_undo(),
@@ -2521,7 +2529,9 @@ impl App {
             self.batch_running = false;
             self.tasks_running = self.tasks_running.saturating_sub(1);
             self.toasts.finish(id);
-            self.modal = failure.prompt.map(|prompt| *prompt);
+            if let Some(prompt) = failure.prompt {
+                self.modal = Some(*prompt);
+            }
             self.toast(
                 format!("Cannot start write: {}", failure.error),
                 Level::Error,
@@ -2535,6 +2545,7 @@ impl App {
             return;
         }
         self.batch_running = true;
+        self.batch_origin = self.tab;
         self.batch_modal_owned =
             matches!(self.modal, Some(Modal::Batch(_) | Modal::PresetSkills(_)));
         self.next_task_id += 1;
@@ -7807,7 +7818,7 @@ mod context_menu_tests {
             &mut app,
             "hidden group popup",
             &[
-                ("↑↓←→", "group"),
+                ("↑↓", "group"),
                 ("Enter", "install/uninstall / expand"),
                 ("Esc/q", "back"),
             ],
@@ -7817,7 +7828,7 @@ mod context_menu_tests {
             &mut app,
             "hidden group popup after selection",
             &[
-                ("↑↓←→", "group"),
+                ("↑↓", "group"),
                 ("Enter", "install/uninstall / expand"),
                 ("Esc/q", "back"),
             ],

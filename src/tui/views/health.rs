@@ -313,10 +313,14 @@ impl HealthView {
                 body: format!(
                     "{} {}",
                     row.agent.as_deref().unwrap_or(""),
-                    ctx.snap
-                        .get(&row.key)
-                        .map(|r| status_text(&r.status))
-                        .unwrap_or_default()
+                    if row.agent.is_some() {
+                        agent_description(row).0
+                    } else {
+                        ctx.snap
+                            .get(&row.key)
+                            .map(|r| status_text(&r.status).to_string())
+                            .unwrap_or_default()
+                    }
                 ),
             })
             .collect::<Vec<_>>();

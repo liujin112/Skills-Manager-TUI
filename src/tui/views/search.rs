@@ -129,6 +129,7 @@ pub struct SearchView {
     scope: Option<(BTreeSet<String>, String)>,
     scope_layout: Option<UiLayout>,
     checked: BTreeSet<String>,
+    library_anchor: Option<SelectionAnchor>,
     batch_buttons: Vec<(Rect, char)>,
     choice_focus: ChoiceFocus,
     updates: BTreeMap<String, skills::ops::update::CheckResult>,
@@ -175,6 +176,7 @@ impl Default for SearchView {
             scope: None,
             scope_layout: None,
             checked: BTreeSet::new(),
+            library_anchor: None,
             batch_buttons: Vec::new(),
             choice_focus: ChoiceFocus::List,
             updates: BTreeMap::new(),
@@ -469,6 +471,7 @@ impl SearchView {
     pub fn update_panel(&mut self, keys: Vec<String>, ctx: &Ctx) {
         if let Some((current, _)) = &mut self.panel {
             *current = keys.into_iter().collect();
+            self.checked.retain(|k| current.contains(k));
         }
         self.refresh(ctx);
     }
@@ -579,12 +582,13 @@ impl SearchView {
         project: Option<std::path::PathBuf>,
         on: bool,
         keys: Option<Vec<String>>,
+        checked: Option<String>,
         ctx: &Ctx,
     ) -> Self {
         let mut view = Self::default();
         view.refresh(ctx);
         if let Some(keys) = keys {
-            view.select_scope(keys, "Deployed skills".into(), None, ctx);
+            view.select_scope(keys, "Deployed skills".into(), checked, ctx);
         }
         view.target = Some((agent, project, on));
         view.run_search(ctx, false);
@@ -790,6 +794,9 @@ impl SearchView {
         checked: Option<String>,
         ctx: &Ctx,
     ) {
+        if self.is_library() {
+            self.library_anchor = self.selection_anchor();
+        }
         self.clear_selection();
         self.scope = Some((keys.into_iter().collect(), title));
         self.multi = true;
@@ -1029,7 +1036,9 @@ impl SearchView {
     fn run_search(&mut self, ctx: &Ctx, keep: bool) {
         let selected = if keep {
             if self.is_library() {
-                self.selection_anchor()
+                self.library_anchor
+                    .take()
+                    .or_else(|| self.selection_anchor())
             } else {
                 self.selected_hit().and_then(|i| {
                     self.hits.get(i).map(|hit| SelectionAnchor::Skill {
@@ -3094,6 +3103,7 @@ mod tests {
             },
             None,
             true,
+            None,
             None,
             &ctx,
         );

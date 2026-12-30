@@ -1537,7 +1537,7 @@ fn links(actions: Vec<Action>, intent: &Intent) -> Result<Plan> {
             && reason != "already deployed"
             && reason != "not deployed"
         {
-            bail!("{}", action.describe());
+            return Ok(Plan::Nothing(format!("blocked: {}", action.describe())));
         }
     }
     if actions.iter().any(|a| a.is_change()) {

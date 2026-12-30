@@ -248,9 +248,10 @@ pub fn all_candidates_in(
     project: Option<&Path>,
     home: &Path,
 ) -> Result<Vec<AgentConfig>> {
-    let start = project
-        .map(Path::to_path_buf)
-        .unwrap_or(std::env::current_dir()?);
+    let start = match project {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
     let mut out = Vec::new();
     for definition in crate::agents::BUILTINS {
         let configured = ws.config.agent(definition.key).cloned().unwrap_or_else(|| {
@@ -265,7 +266,9 @@ pub fn all_candidates_in(
             .into_iter()
             .filter(|s| s.project.is_some() == project.is_some())
         {
-            let mut agent = scope_agent(ws, &configured, &scope)?;
+            let Ok(mut agent) = scope_agent(ws, &configured, &scope) else {
+                continue;
+            };
             agent.name = format!("{} · {}", definition.name, scope.name());
             out.push(agent);
         }
@@ -343,7 +346,9 @@ pub fn candidates(ws: &Workspace, project: Option<&Path>) -> Result<Vec<AgentCon
         let mut agent = definition.config(local);
         let path = if let Some(project) = project {
             let path = project.join(&agent.skills_dir);
-            paths::ensure_local_path(project, &path)?;
+            if paths::ensure_local_path(project, &path).is_err() {
+                continue;
+            }
             path
         } else {
             agent.skills_path()
@@ -447,11 +452,19 @@ pub fn project_workspace(
             .iter()
             .any(|d| d.key == configured.key)
         {
-            let mut target = candidates
+            let Some(mut target) = candidates
                 .iter()
                 .find(|a| product_key(a) == configured.key)
-                .context("built-in project destination unavailable")?
-                .clone();
+                .cloned()
+            else {
+                if !requested.is_empty() && !requested.contains(&configured.key) {
+                    continue;
+                }
+                anyhow::bail!(
+                    "built-in project destination unavailable for {}",
+                    configured.key
+                );
+            };
             target.key = configured.key.clone();
             agents.push(target);
         } else if configured.skills_path().starts_with(&project) {
