@@ -339,17 +339,14 @@ impl Overlay {
             self.browser = Some(super::file_browser::Browser::open(key.clone(), root));
         }
 
-        let display_name = self
-            .agent_preview
-            .as_ref()
-            .and_then(|preview| preview.doc.as_ref().ok())
-            .map(|doc| doc.name.as_str())
-            .or_else(|| {
-                ctx.snap
-                    .get(&key)
-                    .map(crate::tui::components::skill::display_name)
-            })
-            .unwrap_or(&key);
+        let display_name = match &self.agent_preview {
+            Some(preview) => preview.doc.as_ref().ok().map(|d| d.name.as_str()),
+            None => ctx
+                .snap
+                .get(&key)
+                .map(crate::tui::components::skill::display_name),
+        }
+        .unwrap_or(&key);
         let title = format!(
             " {} ",
             fit(
@@ -737,6 +734,7 @@ mod tests {
                 .iter()
                 .any(|(key, _)| key.contains("Enter"))
         );
+        overlay.handle_key(KeyCode::Left.into());
         overlay.handle_key(KeyCode::Char('e').into());
         terminal
             .draw(|frame| overlay.draw(frame, frame.area(), &ctx))
