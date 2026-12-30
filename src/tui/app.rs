@@ -802,9 +802,9 @@ impl App {
                     {
                         picker.set_status(None, self.sync.presentation(), Some(message.clone()));
                     }
-                    if outcome.needs_validation {
-                        self.refresh_sync_status(false, ProbeReason::Mutation);
-                    }
+                }
+                if let Some(reason) = outcome.follow_up {
+                    self.refresh_sync_status(reason == ProbeReason::AfterRun, reason);
                 }
                 Vec::new()
             }

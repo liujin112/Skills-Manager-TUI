@@ -64,6 +64,8 @@ struct ActiveProbe {
     remote: bool,
     reason: ProbeReason,
     library_generation: u64,
+    // A sync finished while this worker was still reading the old state.
+    refresh_after_run: bool,
 }
 
 pub struct ProbeRequest {
@@ -72,7 +74,7 @@ pub struct ProbeRequest {
 
 pub struct ProbeOutcome {
     pub accepted: bool,
-    pub needs_validation: bool,
+    pub follow_up: Option<ProbeReason>,
 }
 
 pub struct AutoSyncRequest {
@@ -242,6 +244,7 @@ impl SyncCoordinator {
             remote,
             reason,
             library_generation: self.library_generation,
+            refresh_after_run: false,
         });
         self.error = None;
         if remote {
@@ -260,10 +263,16 @@ impl SyncCoordinator {
         let Some(probe) = self.probe.filter(|probe| probe.id == id) else {
             return ProbeOutcome {
                 accepted: false,
-                needs_validation: false,
+                follow_up: None,
             };
         };
         self.probe = None;
+        if probe.refresh_after_run {
+            return ProbeOutcome {
+                accepted: false,
+                follow_up: Some(ProbeReason::AfterRun),
+            };
+        }
         let needs_validation = probe.library_generation != self.library_generation;
         match result {
             Ok(status) => {
@@ -291,7 +300,7 @@ impl SyncCoordinator {
         }
         ProbeOutcome {
             accepted: true,
-            needs_validation,
+            follow_up: needs_validation.then_some(ProbeReason::Mutation),
         }
     }
 
@@ -371,7 +380,11 @@ impl SyncCoordinator {
     }
 
     pub fn take_auto_sync(&mut self, safe: bool) -> Option<AutoSyncRequest> {
-        if !safe || !matches!(self.run, RunState::Idle) || !matches!(self.auto, AutoState::Ready) {
+        if !safe
+            || self.probe.is_some_and(|p| p.remote)
+            || !matches!(self.run, RunState::Idle)
+            || !matches!(self.auto, AutoState::Ready)
+        {
             return None;
         }
         let status = self.status.as_ref()?;
@@ -398,8 +411,16 @@ impl SyncCoordinator {
         }
     }
 
+    // Forgetting a worker does not stop its Git process. It may still
+    // hold the status-cache lock until it delivers its result.
+    fn invalidate_probe(&mut self) {
+        if let Some(probe) = &mut self.probe {
+            probe.refresh_after_run = true;
+        }
+    }
+
     pub fn finish_manual_sync(&mut self, _success: bool) {
-        self.probe = None;
+        self.invalidate_probe();
         self.run = RunState::Idle;
         let changed_during_run = self
             .claimed_generation
@@ -413,7 +434,7 @@ impl SyncCoordinator {
     }
 
     pub fn finish_auto_sync(&mut self, result: std::result::Result<(), AutoSyncDisposition>) {
-        self.probe = None;
+        self.invalidate_probe();
         let was_automatic = matches!(
             self.run,
             RunState::Reconciling { automatic: true } | RunState::Publishing { automatic: true }
@@ -472,6 +493,7 @@ impl SyncCoordinator {
             remote: true,
             reason: ProbeReason::Manual,
             library_generation: self.library_generation,
+            refresh_after_run: false,
         });
     }
 
@@ -876,7 +898,7 @@ mod tests {
         let id = sync.request_probe(true, ProbeReason::Startup).unwrap().id;
         sync.library_changed();
         let outcome = sync.finish_probe(id, Ok(status(true, &[], "base", "base")));
-        assert!(outcome.needs_validation);
+        assert_eq!(outcome.follow_up, Some(ProbeReason::Mutation));
         assert!(sync.take_auto_sync(true).is_none());
 
         probe(
@@ -950,6 +972,59 @@ mod tests {
             status(true, &["?? later"], "manual", "manual"),
         );
         assert!(sync.take_auto_sync(true).is_some());
+    }
+
+    #[test]
+    fn sync_waits_for_the_remote_probe_to_release_its_cache() {
+        let mut sync = SyncCoordinator::default();
+        probe(
+            &mut sync,
+            ProbeReason::Startup,
+            status(true, &[], "local", "remote"),
+        );
+        let checking = sync.request_probe(true, ProbeReason::Periodic).unwrap();
+        assert!(sync.take_auto_sync(true).is_none());
+        sync.finish_probe(checking.id, Ok(status(true, &[], "local", "remote")));
+        assert!(sync.take_auto_sync(true).is_some());
+    }
+
+    #[test]
+    fn post_sync_refresh_survives_an_overlapping_probe() {
+        for automatic in [false, true] {
+            let mut sync = SyncCoordinator::default();
+            probe(
+                &mut sync,
+                ProbeReason::Startup,
+                status(true, &[], "base", "remote"),
+            );
+            if automatic {
+                sync.take_auto_sync(true).unwrap();
+                sync.start_publishing();
+            }
+            let old = sync.request_probe(true, ProbeReason::Periodic).unwrap();
+            if automatic {
+                sync.finish_auto_sync(Ok(()));
+            } else {
+                sync.start_manual_sync();
+                sync.finish_manual_sync(false);
+            }
+            sync.library_changed();
+            assert!(sync.request_probe(true, ProbeReason::AfterRun).is_none());
+            assert!(sync.request_probe(false, ProbeReason::Mutation).is_none());
+            let outcome = sync.finish_probe(old.id, Ok(status(true, &[], "old", "old")));
+            assert!(!outcome.accepted);
+            assert_eq!(outcome.follow_up, Some(ProbeReason::AfterRun));
+            assert_eq!(
+                sync.status.as_ref().unwrap().local_revision.as_deref(),
+                Some("base")
+            );
+            probe(
+                &mut sync,
+                ProbeReason::AfterRun,
+                status(true, &["?? saved.txt"], "local", "remote"),
+            );
+            assert!(sync.take_auto_sync(true).is_some());
+        }
     }
 
     #[test]
