@@ -641,26 +641,19 @@ impl SearchView {
         view
     }
 
-    fn can_apply(&self, ctx: &Ctx) -> bool {
+    fn can_apply(&self, _ctx: &Ctx) -> bool {
         if self.target.is_some() {
-            return !self.visible_checked(ctx).is_empty();
+            !self.checked.is_empty()
+        } else {
+            self.checked != self.picker_original
         }
-        if self.tag.is_some() {
-            return self.checked != self.picker_original;
-        }
-        self.checked != self.picker_original
     }
     fn apply_preset(&self, ctx: &Ctx) -> Vec<Action> {
         if !self.can_apply(ctx) {
             return vec![];
         }
         if let Some((agent, project, on)) = self.target.clone() {
-            let keys = self.visible_checked(ctx);
-            if keys.is_empty() {
-                return vec![Action::Error(
-                    "Select skills in the current filter first".into(),
-                )];
-            }
+            let keys: Vec<_> = self.checked.iter().cloned().collect();
             return vec![
                 Action::CloseModal,
                 Action::deployment(Action::BatchMeta(
@@ -2528,7 +2521,7 @@ impl View for SearchView {
         }
         if self.focus == Focus::List {
             let pending = if self.target.is_some() {
-                self.hits.iter().any(|hit| self.checked.contains(&hit.key))
+                !self.checked.is_empty()
             } else {
                 self.checked != self.picker_original
             };
@@ -3093,6 +3086,27 @@ mod tests {
             snap: &snap,
             settings: &settings,
         };
+        let mut target = SearchView::target_skills(
+            skills::config::AgentConfig {
+                key: "test".into(),
+                name: String::new(),
+                skills_dir: root.path().join("agent").display().to_string(),
+            },
+            None,
+            true,
+            None,
+            &ctx,
+        );
+        target
+            .checked
+            .extend(["alpha".to_string(), "beta".to_string()]);
+        target.set_query("gamma", &ctx);
+        assert!(target.visible_checked(&ctx).is_empty());
+        assert!(target.can_apply(&ctx));
+        let actions = target.apply_preset(&ctx);
+        assert!(
+            matches!(&actions[1],Action::Deployment(inner) if matches!(inner.as_ref(),Action::BatchMeta(_,keys) if keys==&["alpha","beta"]))
+        );
         let mut picker = SearchView::preset_members("daily", &ctx);
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         for name in ["alpha", "beta", "gamma"] {
