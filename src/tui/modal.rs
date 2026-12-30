@@ -2319,12 +2319,16 @@ fn submit(kind: &InputKind, value: String, ctx: &Ctx) -> Vec<Action> {
                     }),
                 )))]
             } else {
-                vec![Action::WriteMeta(Box::new(move |ws| {
-                    history::tag_edit(ws, |ws| {
-                        edit::tag_rename(ws, &old, &new)
-                            .map(|n| format!("renamed tag on {n} skill(s)"))
-                    })
-                }))]
+                let selected = new.clone();
+                vec![
+                    Action::WriteMeta(Box::new(move |ws| {
+                        history::tag_edit(ws, |ws| {
+                            edit::tag_rename(ws, &old, &new)
+                                .map(|n| format!("renamed tag on {n} skill(s)"))
+                        })
+                    })),
+                    Action::SelectTag(selected),
+                ]
             }
         }
     }
@@ -3126,7 +3130,10 @@ mod picker_tests {
         let Action::WriteMeta(write) = actions.remove(0) else {
             panic!("expected metadata write")
         };
-        assert!(actions.is_empty());
+        assert!(
+            matches!(actions.as_slice(),[Action::SelectTag(name)] if name=="(untagged)"),
+            "selection is deferred until the write succeeds"
+        );
         assert_eq!(
             format!("{:#}", write(&ws).unwrap_err()),
             "invalid tag name \"(untagged)\": reserved for untagged skills"

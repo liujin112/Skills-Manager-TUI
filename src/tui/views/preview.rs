@@ -432,6 +432,8 @@ impl Overlay {
             );
         } else {
             self.metadata_rect = Rect::default();
+            self.metadata_focus = false;
+            self.expanded_fields = false;
             self.metadata_height = 0;
             self.metadata_scroll = 0;
         }

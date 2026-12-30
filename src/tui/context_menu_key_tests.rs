@@ -257,12 +257,8 @@ fn context_menu_real_group_menus_include_preset_keyless_merge_and_untagged_disab
                 ));
                 if matches!(&request.target, Target::Tag(name) if name == "(untagged)") {
                     saw_untagged = true;
-                    assert!(request.items[0].disabled.is_none());
-                    assert!(
-                        request.items[1..]
-                            .iter()
-                            .all(|item| item.disabled.is_some())
-                    );
+                    assert!(!request.items.is_empty());
+                    assert!(request.items[..].iter().all(|item| item.disabled.is_some()));
                 }
                 if request.title.contains('中') {
                     saw_unicode_group = true;

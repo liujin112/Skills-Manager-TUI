@@ -281,6 +281,9 @@ impl Batch {
                 return;
             }
             self.rows[i].toggle(self.keys.len());
+            if self.kind == Kind::Presets && self.rows[i].desired == Some(false) {
+                self.rows[i].desired = None;
+            }
             self.error = None;
         }
     }
