@@ -1017,9 +1017,12 @@ impl Modal {
 
     pub fn handle_key(&mut self, k: KeyEvent, ctx: &Ctx) -> Vec<Action> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        if matches!(self, Modal::Confirm { .. } | Modal::ConfirmWrite { .. })
-            && k.modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        if matches!(
+            self,
+            Modal::Confirm { .. } | Modal::ConfirmWrite { .. } | Modal::Resolve { .. }
+        ) && k
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
         {
             return vec![];
         }
@@ -2217,10 +2220,10 @@ fn submit(kind: &InputKind, value: String, ctx: &Ctx) -> Vec<Action> {
                 return vec![];
             }
             match install::parse_ref(&reference, None, None) {
-                Ok(install::InstallRef::Local(_)) => {
+                Ok(parsed @ install::InstallRef::Local(_)) => {
                     vec![Action::Spawn(crate::tui::event::Task::Install {
                         reference,
-                        subpath: None,
+                        parsed,
                     })]
                 }
                 Ok(parsed) => vec![Action::Spawn(crate::tui::event::Task::DiscoverRepository {

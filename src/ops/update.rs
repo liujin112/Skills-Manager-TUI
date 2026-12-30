@@ -106,7 +106,7 @@ impl std::str::FromStr for Take {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Prepared {
     pub skill: String,
     pub from_revision: Option<String>,
@@ -130,6 +130,12 @@ pub struct Prepared {
     expected_hash: String,
     #[serde(skip)]
     needs_resolution: bool,
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
 }
 
 impl Prepared {
