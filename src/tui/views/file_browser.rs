@@ -684,7 +684,7 @@ fn content_lines(content: &Content, extension: Option<&str>, width: usize) -> Ve
                                 format!("{:>4} │ ", index + 1),
                                 Style::default().add_modifier(Modifier::DIM),
                             ),
-                            Span::raw(display_safe(line).into_owned()),
+                            Span::raw(display_safe(line).replace('\t', "    ")),
                         ])
                     })
                     .collect()

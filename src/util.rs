@@ -14,7 +14,8 @@ pub fn display_safe(text: &str) -> Cow<'_, str> {
         return Cow::Borrowed(text);
     }
     Cow::Owned(
-        text.chars()
+        text.replace("\r\n", "\n")
+            .chars()
             .map(|c| {
                 if (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{80}'..='\u{9f}')
                 {
@@ -35,10 +36,23 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .context("path has no file name")?;
-    let tmp = dir.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("renaming {} to {}", tmp.display(), path.display()))?;
+    use std::io::Write;
+    let tmp = dir.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut file =
+        std::fs::File::create_new(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    if let Err(error) = file
+        .write_all(data)
+        .and_then(|_| std::fs::rename(&tmp, path))
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("writing {}", path.display()));
+    }
     Ok(())
 }
 

@@ -156,7 +156,7 @@ impl Source {
 
 pub fn short_rev(r: &str) -> &str {
     let r = r.strip_prefix("sha256:").unwrap_or(r);
-    if r.len() > 12 { &r[..12] } else { r }
+    r.get(..12).unwrap_or(r)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -893,6 +893,7 @@ mod tests {
 
     #[test]
     fn short_revision_uses_hash_digits_for_git_and_archives() {
+        assert_eq!(short_rev("0123456789中文"), "0123456789中文");
         assert_eq!(short_rev("0123456789abcdef"), "0123456789ab");
         assert_eq!(short_rev("sha256:0123456789abcdef"), "0123456789ab");
     }

@@ -90,7 +90,7 @@ fn header(path: PathBuf, previous: Option<&Header>) -> Result<(Header, bool)> {
         if reader.read_line(&mut text)? == 0 {
             break;
         }
-        if text[start..].trim() == "---" {
+        if text[start..].trim_end() == "---" {
             if start > 0 {
                 break;
             }

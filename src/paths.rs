@@ -50,6 +50,9 @@ pub fn resolve_root(flag: Option<&Path>) -> Result<PathBuf> {
         let pointer = expand_tilde(ROOT_POINTER);
         match std::fs::read_to_string(&pointer) {
             Ok(s) if !s.trim().is_empty() => expand_tilde(s.trim()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("reading {}", pointer.display()));
+            }
             _ => bail!(
                 "skills root not set: pass --root, export {ROOT_ENV}, or write the path into {ROOT_POINTER}"
             ),
