@@ -822,15 +822,17 @@ mod batch_tests {
         assert_eq!(summary.modified, 1);
         assert_eq!(summary.keys, [key]);
 
-        let mut permissions = std::fs::metadata(&payload).unwrap().permissions();
-        permissions.set_mode(0o000);
-        std::fs::set_permissions(&payload, permissions).unwrap();
-        let error = removal_review(&ws, 2).unwrap_err().to_string();
-        assert!(error.contains("could not verify local changes"), "{error}");
-        assert!(error.contains(key), "{error}");
-        let mut permissions = std::fs::metadata(&payload).unwrap().permissions();
-        permissions.set_mode(0o600);
-        std::fs::set_permissions(&payload, permissions).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            let mut permissions = std::fs::metadata(&payload).unwrap().permissions();
+            permissions.set_mode(0o000);
+            std::fs::set_permissions(&payload, permissions).unwrap();
+            let error = removal_review(&ws, 2).unwrap_err().to_string();
+            assert!(error.contains("could not verify local changes"), "{error}");
+            assert!(error.contains(key), "{error}");
+            let mut permissions = std::fs::metadata(&payload).unwrap().permissions();
+            permissions.set_mode(0o600);
+            std::fs::set_permissions(&payload, permissions).unwrap();
+        }
     }
 
     #[test]

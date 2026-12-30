@@ -2725,7 +2725,15 @@ mod picker_tests {
                 vec!["Preview".into()],
                 Box::new(|_| Ok("done".into())),
             ),
-            Modal::confirm("Deploy".into(), vec![]),
+            Modal::confirm(
+                "Deploy".into(),
+                vec![skills::ops::deploy::Action::Link {
+                    agent: "test".into(),
+                    skill: "sample".into(),
+                    path: "agent/sample".into(),
+                    target: "library/sample".into(),
+                }],
+            ),
             Modal::message("Message", vec!["Visible message".into()]),
             Modal::batch_tags(vec![], &ctx),
             Modal::batch_deploy(vec![], &ctx),
@@ -2761,7 +2769,7 @@ mod picker_tests {
                     .collect();
                 if width == 40 {
                     assert!(text.chars().any(char::is_alphanumeric), "blank dialog");
-                    assert!(!text.contains("Resize"));
+                    assert!(!text.contains("esize terminal"));
                 }
                 match menu {
                     Modal::Input { rect, .. }
@@ -2838,6 +2846,10 @@ mod picker_tests {
                 unreachable!()
             };
             let rects = btn_rects.clone();
+            if w >= 24 {
+                assert_eq!(rects.len(), 2);
+                assert!(rects.iter().all(|r| !r.is_empty()));
+            }
             assert!(
                 rects
                     .iter()

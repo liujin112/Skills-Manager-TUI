@@ -3911,7 +3911,15 @@ mod matrix_key_tests {
             },
         };
         for mut modal in [
-            Modal::confirm("test".into(), vec![]),
+            Modal::confirm(
+                "test".into(),
+                vec![skills::ops::deploy::Action::Link {
+                    agent: "test".into(),
+                    skill: "sample".into(),
+                    path: "agent/sample".into(),
+                    target: "library/sample".into(),
+                }],
+            ),
             Modal::confirm_write("test".into(), vec![], Box::new(|_| Ok("saved".into()))),
         ] {
             for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
@@ -6185,10 +6193,10 @@ mod context_menu_tests {
         terminal.draw(|f| app.draw(f)).unwrap();
         let buffer = terminal.backend().buffer();
         let detail: String = (0..200).map(|x| buffer[(x, 39)].symbol()).collect();
-        assert!(detail.starts_with(&fit(
-            expected,
-            app.footer_message_rect.width.saturating_sub(1) as usize
-        )));
+        assert!(
+            detail.starts_with(expected),
+            "{detail:?} should start with {expected}"
+        );
         for y in 0..39 {
             let row: String = (0..200).map(|x| buffer[(x, y)].symbol()).collect();
             assert!(
@@ -7035,9 +7043,32 @@ mod context_menu_tests {
         // distinct footer. Esc then walks back through the same hierarchy.
         app.apply(Action::SwitchTab(Tab::Search));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "search list");
+        assert_footer_exact(
+            &mut app,
+            "search list",
+            &[
+                ("Enter", "preview"),
+                ("Esc/q", "clear/back"),
+                ("Ctrl+←/→", "fold / unfold all"),
+                ("m", "multi-select"),
+                ("a", "actions"),
+                ("/", "search"),
+                ("d", "deploy"),
+                ("v", "layout"),
+                ("F2", "view"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "search input");
+        assert_footer_exact(
+            &mut app,
+            "search input",
+            &[
+                ("Enter/↓", "results"),
+                ("↑", "tabs"),
+                ("Esc", "clear/results"),
+                ("F2", "view"),
+            ],
+        );
         // A completion popup is a third input surface: it keeps input focus,
         // but replaces the normal input hints until it is accepted or closed.
         for c in "status:loc".chars() {
@@ -7085,29 +7116,93 @@ mod context_menu_tests {
             preview_footer.contains("scroll"),
             "search preview: {preview_footer:?}"
         );
-        assert_footer_matches_focus(&mut app, "search preview");
+        assert_footer_exact(
+            &mut app,
+            "search preview",
+            &[
+                ("↑↓/j/k", "scroll content"),
+                ("←/Tab", "files"),
+                ("r", "raw / copy"),
+                ("PgUp/PgDn", "page"),
+                ("Home/End", "top/bottom"),
+                ("e", "details"),
+                ("Esc/q", "close"),
+            ],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Char('m'));
-        assert_footer_matches_focus(&mut app, "search multi list");
+        assert_footer_exact(
+            &mut app,
+            "search multi list",
+            &[
+                ("Space", "select"),
+                ("Ctrl+A", "select all results"),
+                ("Ctrl+←/→", "fold / unfold all"),
+                ("a", "actions"),
+                ("/", "filter"),
+                ("Enter", "preview"),
+                ("Esc", "cancel selection"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "search multi input");
+        assert_footer_exact(
+            &mut app,
+            "search multi input",
+            &[("Enter/↓", "results"), ("Esc", "clear/results")],
+        );
         key(&mut app, KeyCode::Esc);
         assert_footer_matches_focus(&mut app, "search multi list after input");
         key(&mut app, KeyCode::Esc);
         assert_footer_matches_focus(&mut app, "search list after cancelling multi");
         key(&mut app, KeyCode::Esc);
         assert_eq!(app.focus, AppFocus::Tabs);
-        assert_footer_matches_focus(&mut app, "tab strip after search");
+        assert_footer_exact(
+            &mut app,
+            "tab strip after search",
+            &[
+                ("←→/Tab", "tabs"),
+                ("Enter/↓", "enter"),
+                (":", "commands"),
+                ("Esc/q", "quit"),
+            ],
+        );
 
         // Tags: the left filter, member panel, member preview and tag prompts.
         app.apply(Action::SwitchTab(Tab::Tags));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "tags root");
+        assert_footer_exact(
+            &mut app,
+            "tags root",
+            &[
+                ("↑↓/j/k", "select"),
+                ("a", "actions"),
+                ("c", "create"),
+                ("x", "delete tag"),
+                ("Enter/→", "skills"),
+                ("/", "filter"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "tags filter");
+        assert_footer_exact(
+            &mut app,
+            "tags filter",
+            &[("Enter/↓", "tags"), ("Esc", "clear filter")],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Enter);
-        assert_footer_matches_focus(&mut app, "tags members");
+        assert_footer_exact(
+            &mut app,
+            "tags members",
+            &[
+                ("Enter", "preview"),
+                ("Esc/q", "clear/back"),
+                ("m", "multi-select"),
+                ("a", "actions"),
+                ("/", "search"),
+                ("v", "layout"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
         assert_footer_matches_focus(&mut app, "tags member filter");
         key(&mut app, KeyCode::Down);
@@ -7118,25 +7213,76 @@ mod context_menu_tests {
         key(&mut app, KeyCode::Esc);
         assert_footer_matches_focus(&mut app, "tags root after members");
         key(&mut app, KeyCode::Char('m'));
-        assert_footer_matches_focus(&mut app, "tags merge prompt");
+        assert_footer_exact(
+            &mut app,
+            "tags merge prompt",
+            &[
+                ("↑↓", "target"),
+                ("Enter", "merge"),
+                ("type", "filter"),
+                ("Esc", "cancel"),
+            ],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Char('C'));
-        assert_footer_matches_focus(&mut app, "tags colour prompt");
+        assert_footer_exact(
+            &mut app,
+            "tags colour prompt",
+            &[
+                ("↑↓", "colour"),
+                ("Enter", "apply"),
+                ("type", "name / #rrggbb"),
+                ("Esc", "cancel"),
+            ],
+        );
         key(&mut app, KeyCode::Esc);
         assert_footer_matches_focus(&mut app, "tags root after prompts");
 
         // Presets: colour, matrix and the embedded member panel.
         app.apply(Action::SwitchTab(Tab::Presets));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "presets root");
+        assert_footer_exact(
+            &mut app,
+            "presets root",
+            &[
+                ("↑↓/j/k", "select"),
+                ("a", "actions"),
+                ("b", "deploy / bundle"),
+                ("c", "create"),
+                ("x", "delete preset"),
+                ("Enter/→", "members"),
+                ("/", "filter"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Char('C'));
         assert_footer_matches_focus(&mut app, "presets colour prompt");
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Char('M'));
-        assert_footer_matches_focus(&mut app, "presets matrix");
+        assert_footer_exact(
+            &mut app,
+            "presets matrix",
+            &[
+                ("↑↓←→", "cell"),
+                ("Enter/Space", "toggle"),
+                ("A", "toggle row"),
+                ("Esc", "close"),
+            ],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Enter);
-        assert_footer_matches_focus(&mut app, "preset members");
+        assert_footer_exact(
+            &mut app,
+            "preset members",
+            &[
+                ("/", "filter skills"),
+                ("m", "multi-select"),
+                ("a", "actions"),
+                ("x", "remove from preset"),
+                ("Enter", "preview"),
+                ("←", "presets"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
         assert_footer_matches_focus(&mut app, "preset member filter");
         key(&mut app, KeyCode::Down);
@@ -7150,9 +7296,27 @@ mod context_menu_tests {
         // Repositories: source filter and the shared skill panel.
         app.apply(Action::SwitchTab(Tab::Repos));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "repos root");
+        assert_footer_exact(
+            &mut app,
+            "repos root",
+            &[
+                ("↑↓", "sources"),
+                ("Enter/→", "skills"),
+                ("a", "actions"),
+                ("f", "refresh source"),
+                ("u", "check"),
+                ("i", "install more"),
+                ("x", "remove source"),
+                ("/", "filter sources"),
+                ("Esc/q", "clear/back"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "repos filter");
+        assert_footer_exact(
+            &mut app,
+            "repos filter",
+            &[("Enter/↓", "sources"), ("Esc", "clear filter")],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Enter);
         assert_footer_matches_focus(&mut app, "repo skills");
@@ -7171,18 +7335,86 @@ mod context_menu_tests {
         // broken, shadow, foreign and agent-only entries.
         app.apply(Action::SwitchTab(Tab::Agents));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "agents selector");
+        assert_footer_exact(
+            &mut app,
+            "agents selector",
+            &[
+                ("←→", "pick agent"),
+                ("F2", "view"),
+                ("↓/Enter", "scopes"),
+                ("[ ]", "agent"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Down);
-        assert_footer_matches_focus(&mut app, "agents scopes");
+        assert_footer_exact(
+            &mut app,
+            "agents scopes",
+            &[
+                ("←→", "scope"),
+                ("F2", "view"),
+                ("↑", "agents"),
+                ("↓/Enter", "groups / skills"),
+                ("[ ]", "agent"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Down);
-        assert_footer_matches_focus(&mut app, "agents groups");
+        assert_footer_exact(
+            &mut app,
+            "agents groups",
+            &[
+                ("↑↓←→", "group"),
+                ("[ ]", "agent"),
+                ("F2", "view"),
+                ("Enter", "install/uninstall / expand"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "agents skill filter");
+        assert_footer_exact(
+            &mut app,
+            "agents skill filter",
+            &[
+                ("↑", "groups / scope"),
+                ("F2", "view"),
+                ("Enter/↓", "filters/results"),
+                ("Esc", "clear/results"),
+            ],
+        );
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Up);
-        assert_footer_matches_focus(&mut app, "agents group filters");
+        assert_footer_exact(
+            &mut app,
+            "agents group filters",
+            &[
+                ("Enter/Space", "collapse / expand"),
+                ("←/→", "collapse / expand"),
+                ("↑↓", "navigate"),
+                ("Ctrl+←/→", "fold / unfold all"),
+                ("F2", "view"),
+                ("v", "layout"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Down);
-        assert_footer_matches_focus(&mut app, "agents linked entry");
+        assert_footer_exact(
+            &mut app,
+            "agents linked entry",
+            &[
+                ("↑↓←→", "skill · ↑ first row: filters/search"),
+                ("/", "filter skills"),
+                ("i", "install"),
+                ("x", "uninstall"),
+                ("m", "multi-uninstall"),
+                ("Enter", "preview"),
+                ("v", "layout"),
+                ("F2", "view"),
+                ("Ctrl+←/→", "fold / unfold all"),
+                ("[ ]", "agent"),
+                ("Esc/q", "back"),
+            ],
+        );
         key(&mut app, KeyCode::Down);
         assert_footer_matches_focus(&mut app, "agents broken entry");
         key(&mut app, KeyCode::Enter);
@@ -7198,9 +7430,23 @@ mod context_menu_tests {
         // Health: filtering, the first issue row, and returning to the tabs.
         app.apply(Action::SwitchTab(Tab::Health));
         app.enter_page();
-        assert_footer_matches_focus(&mut app, "health issue");
+        assert_footer_exact(
+            &mut app,
+            "health issue",
+            &[
+                ("Enter", "open"),
+                ("x", "discard invalid"),
+                ("/", "filter"),
+                ("c", "check updates"),
+                ("Esc/q", "clear/back"),
+            ],
+        );
         key(&mut app, KeyCode::Char('/'));
-        assert_footer_matches_focus(&mut app, "health filter");
+        assert_footer_exact(
+            &mut app,
+            "health filter",
+            &[("Enter/↓", "issues"), ("Esc", "clear filter")],
+        );
         key(&mut app, KeyCode::Esc);
         assert_footer_matches_focus(&mut app, "health issue after filter");
         key(&mut app, KeyCode::Esc);
@@ -8194,6 +8440,7 @@ mod context_menu_tests {
             modifiers: KeyModifiers::NONE,
         }));
         assert!(app.context_menu.is_none());
+        assert!(app.active_view().overlay_open());
     }
 
     #[test]
@@ -8255,6 +8502,7 @@ mod context_menu_tests {
                 5,
             )
         };
+        app.search.focus_list();
         app.context_menu = Some(make());
         assert!(app.on_key(KeyEvent::from(KeyCode::Char('4'))).is_empty());
         assert_eq!(app.tab, Tab::Search);
@@ -8275,6 +8523,9 @@ mod context_menu_tests {
         assert!(app.context_menu.is_none());
         assert_eq!(app.tab, Tab::Search);
         app.context_menu = Some(make());
+        app.on_snapshot();
+        assert!(app.context_menu.is_none());
+        app.context_menu = Some(make());
         app.handle(Msg::Resize);
         assert!(app.context_menu.is_none());
         app.context_menu = Some(make());
@@ -8292,7 +8543,11 @@ mod context_menu_tests {
 mod root_sync_tests {
     use super::*;
 
-    fn app_with_rx() -> (App, std::sync::mpsc::Receiver<Msg>) {
+    fn app_with_rx() -> (
+        skills::ops::DownloadDir,
+        App,
+        std::sync::mpsc::Receiver<Msg>,
+    ) {
         let temp = skills::ops::DownloadDir::new("tui-sync-scope").unwrap();
         Config {
             agents: vec![],
@@ -8301,14 +8556,13 @@ mod root_sync_tests {
         .save(temp.path())
         .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        (
-            App::new(Workspace::open(temp.path()).unwrap(), tx).unwrap(),
-            rx,
-        )
+        let app = App::new(Workspace::open(temp.path()).unwrap(), tx).unwrap();
+        (temp, app, rx)
     }
 
-    fn app() -> App {
-        app_with_rx().0
+    fn app() -> (skills::ops::DownloadDir, App) {
+        let (temp, app, _) = app_with_rx();
+        (temp, app)
     }
 
     fn header(app: &mut App, width: u16) -> String {
@@ -8350,13 +8604,13 @@ mod root_sync_tests {
         }
     }
 
-    fn ready_app() -> App {
-        let mut app = app();
+    fn ready_app() -> (skills::ops::DownloadDir, App) {
+        let (temp, mut app) = app();
         app.sync.set_probing(false);
         let probe = app.sync.request_probe(false, ProbeReason::Startup).unwrap();
         app.sync.finish_probe(probe.id, Ok(status(0, 1, 0, false)));
         assert!(app.sync.pending());
-        app
+        (temp, app)
     }
 
     fn render_app(app: &mut App, width: u16, height: u16) -> String {
@@ -8388,7 +8642,7 @@ mod root_sync_tests {
 
     #[test]
     fn manual_sync_preview_blocks_ready_automatic_sync() {
-        let mut app = ready_app();
+        let (_temp, mut app) = ready_app();
         app.settings.sync.tui_idle_window = std::time::Duration::ZERO;
 
         successful_dry_run(&mut app);
@@ -8405,7 +8659,7 @@ mod root_sync_tests {
 
     #[test]
     fn queued_manual_sync_preview_blocks_ready_automatic_sync() {
-        let mut app = ready_app();
+        let (_temp, mut app) = ready_app();
         app.settings.sync.tui_idle_window = std::time::Duration::ZERO;
         app.modal = Some(Modal::help());
 
@@ -8426,7 +8680,7 @@ mod root_sync_tests {
 
     #[test]
     fn manual_sync_picker_is_not_opened_during_automatic_run() {
-        let mut app = ready_app();
+        let (_temp, mut app) = ready_app();
         app.settings.sync.tui_idle_window = std::time::Duration::ZERO;
         app.sync_if_ready();
         assert!(app.sync.syncing());
@@ -8441,7 +8695,7 @@ mod root_sync_tests {
 
     #[test]
     fn dry_run_blocks_second_picker_but_scan_does_not() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         let request = super::super::sync_picker::Request {
             mode: skills::ops::sync::Mode::Sync,
             dry_run: true,
@@ -8474,7 +8728,7 @@ mod root_sync_tests {
 
     #[test]
     fn rejected_sync_spawn_keeps_review_open() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         let ctx = Ctx {
             ws: &app.ws,
             snap: &app.snap,
@@ -8505,7 +8759,7 @@ mod root_sync_tests {
 
     #[test]
     fn rejected_sync_enable_spawn_keeps_picker_open() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         let ctx = Ctx {
             ws: &app.ws,
             snap: &app.snap,
@@ -8535,7 +8789,7 @@ mod root_sync_tests {
             }),
             Msg::Resize,
         ] {
-            let mut app = ready_app();
+            let (_temp, mut app) = ready_app();
             let before = Instant::now() - std::time::Duration::from_secs(20);
             app.last_user_activity = before;
             app.handle(msg);
@@ -8552,7 +8806,7 @@ mod root_sync_tests {
 
     #[test]
     fn background_messages_do_not_reset_user_idle_clock() {
-        let mut app = ready_app();
+        let (_temp, mut app) = ready_app();
         let before = app.last_user_activity;
         app.handle(Msg::Progress(0, "background".into()));
         app.handle(Msg::SyncStatus(u64::MAX, Ok(status(0, 1, 0, false))));
@@ -8567,7 +8821,7 @@ mod root_sync_tests {
 
     #[test]
     fn user_idle_does_not_bypass_diff_stability_and_manual_sync_bypasses_idle() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         app.sync.set_probing(false);
         let probe = app
             .sync
@@ -8589,7 +8843,7 @@ mod root_sync_tests {
 
     #[test]
     fn zero_user_idle_disables_only_the_input_wait() {
-        let mut app = ready_app();
+        let (_temp, mut app) = ready_app();
         app.settings.sync.tui_idle_window = std::time::Duration::ZERO;
         app.tasks_running = 1;
         app.sync_if_ready();
@@ -8652,7 +8906,7 @@ mod root_sync_tests {
 
     #[test]
     fn header_busy_changes_only_an_existing_padding_cell() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         for local in [false, true] {
             app.ws.project = local.then(|| "/project".into());
             for root in ["/library", "/a/very/long/library/path/that/does/not/fit"] {
@@ -8723,7 +8977,7 @@ mod root_sync_tests {
 
     #[test]
     fn header_sync_states_share_a_stable_slot_and_label_only_click_target() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         app.snap.root = "/library".into();
         for columns in 60..=200 {
             let expanded = columns >= 72;
@@ -8790,7 +9044,7 @@ mod root_sync_tests {
 
     #[test]
     fn header_backup_button_is_compact_clickable_and_uses_cached_status() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         app.sync.set_status(status(3, 2, 1, true));
         let wide = header(&mut app, 120);
         assert!(wide.contains("● 3 · ↑ 2 · ↓ 1"), "{wide}");
@@ -8820,7 +9074,7 @@ mod root_sync_tests {
 
     #[test]
     fn header_backup_states_and_stale_status_results_are_stable() {
-        let mut app = app();
+        let (_temp, mut app) = app();
         app.sync.set_status(status(0, 0, 0, true));
         assert!(header(&mut app, 100).contains("✓ Backed up"));
 
@@ -8849,21 +9103,29 @@ mod root_sync_tests {
 
     #[test]
     fn startup_rescan_and_deployment_mutations_do_not_schedule_root_sync() {
-        let mut app = app();
+        let (_temp, mut app, rx) = app_with_rx();
+        let settle = |app: &mut App| {
+            while app.tasks_running > 0 || app.batch_running || app.sync.probe_running() {
+                app.handle(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+            }
+        };
+        settle(&mut app);
         assert!(!app.sync.pending());
 
         app.rescan();
+        settle(&mut app);
         assert!(!app.sync.pending());
 
         app.apply(Action::deployment(Action::Write(Box::new(|_| {
             Ok("deployed".into())
         }))));
+        settle(&mut app);
         assert!(!app.sync.pending());
     }
 
     #[test]
     fn successful_library_mutation_schedules_root_sync() {
-        let (mut app, rx) = app_with_rx();
+        let (_temp, mut app, rx) = app_with_rx();
         app.apply(Action::Write(Box::new(|_| Ok("saved".into()))));
         while app.batch_running {
             app.handle(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
