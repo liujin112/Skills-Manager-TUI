@@ -169,6 +169,11 @@ pub struct Baseline {
 /// Validate one repository metadata document using the current repository codec.
 pub(crate) fn validate_repository_document(path: &Path, doc: &DocumentMut) -> Result<()> {
     use anyhow::ensure;
+    ensure!(
+        doc.get("skills").is_none_or(Item::is_table),
+        "skills must be a table in {}",
+        path.display()
+    );
     let filename_alias = path
         .file_stem()
         .and_then(|stem| stem.to_str())

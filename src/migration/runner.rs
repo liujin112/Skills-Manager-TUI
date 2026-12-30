@@ -92,7 +92,12 @@ fn revalidate(root: &Path, plan: &Plan) -> Result<()> {
                 path.display()
             ),
             None => ensure!(
-                !path.exists(),
+                !path.exists() || plan.phase(op.phase).any(|other|{
+                    use std::os::unix::fs::MetadataExt;
+                    if other.before.is_none() || other.after.is_some(){return false;}
+                    let old=meta.join(other.path.as_path());
+                    matches!((path.symlink_metadata(),old.symlink_metadata()),(Ok(a),Ok(b)) if a.is_file() && a.dev()==b.dev() && a.ino()==b.ino())
+                }),
                 "migration destination {} appeared",
                 path.display()
             ),
@@ -241,7 +246,7 @@ pub(crate) fn execute(
                     {
                         match &publication.kind {
                             crate::file_set::FailureKind::RolledBack => {}
-                            crate::file_set::FailureKind::Committed { leftovers } => {
+                            crate::file_set::FailureKind::Committed { leftovers, .. } => {
                                 forced_recovery = Some(Recovery::Manual(leftovers.clone()));
                             }
                             crate::file_set::FailureKind::ManualRecovery { paths } => {
