@@ -1096,11 +1096,11 @@ fn run_checked(
                     }
                     return Err(error);
                 }
-                if ws.root.join(".git/MERGE_HEAD").exists() {
-                    if let Err(error) = commit(ws, "Merge skills root updates") {
-                        git(&["merge","--abort"],Some(&ws.root)).with_context(||format!("merge commit failed ({error:#}) and could not be aborted; inspect Git status"))?;
-                        return Err(error);
-                    }
+                if ws.root.join(".git/MERGE_HEAD").exists()
+                    && let Err(error) = commit(ws, "Merge skills root updates")
+                {
+                    git(&["merge","--abort"],Some(&ws.root)).with_context(||format!("merge commit failed ({error:#}) and could not be aborted; inspect Git status"))?;
+                    return Err(error);
                 }
                 report.pulled |= git(&["rev-parse", "HEAD"], Some(&ws.root))? != before;
             }

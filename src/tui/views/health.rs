@@ -19,7 +19,7 @@ use crate::tui::components::layout::split_panes;
 use crate::tui::components::skill::{status_glyph, status_text};
 use crate::tui::event::Task;
 use crate::tui::modal::Modal;
-use crate::tui::widgets::{ListNav, fit, pad, width};
+use crate::tui::widgets::{ListNav, fit, pad};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
