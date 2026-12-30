@@ -1,5 +1,7 @@
-//! A bundle owns one entry and a portable set of Library keys. Its disposable
-//! index lives outside that directory, so even recursive clients see one skill.
+//! A Router owns one entry and a portable set of Library keys, flat or in
+//! subdirectories. Its disposable index lives outside that directory, so even
+//! recursive clients see one skill. `kind = "tree"` is the older spelling of a
+//! Router with subdirectories and behaves the same.
 mod index;
 mod matching;
 pub use index::{Index, Member, source};
@@ -79,22 +81,88 @@ pub fn directory(root: &Path, name: &str) -> Result<PathBuf> {
     checked(root, &[paths::META_DIR, "bundles", name])
 }
 
-pub fn list(root: &Path) -> Result<Vec<Bundle>> {
+/// Directory name and the reason it could not be opened.
+pub type Broken = Vec<(String, String)>;
+
+/// Valid bundles by name, plus the directories that failed to open. One
+/// damaged manifest must not hide the others or block Library edits.
+pub fn scan(root: &Path) -> Result<(Vec<Bundle>, Broken)> {
     let parent = checked(root, &[paths::META_DIR, "bundles"])?;
+    let (mut bundles, mut broken) = (vec![], vec![]);
     if !parent.try_exists()? {
-        return Ok(vec![]);
+        return Ok((bundles, broken));
     }
-    let mut bundles = vec![];
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !name.starts_with('.') && entry.file_type()?.is_dir() {
-            bundles.push(Bundle::open(root, &name)?);
+            match Bundle::open(root, &name) {
+                Ok(bundle) => bundles.push(bundle),
+                Err(e) => broken.push((name.into_owned(), format!("{e:#}"))),
+            }
         }
     }
     bundles.sort_by(|a, b| a.name.cmp(&b.name));
+    broken.sort();
+    Ok((bundles, broken))
+}
+
+pub fn list(root: &Path) -> Result<Vec<Bundle>> {
+    let (bundles, broken) = scan(root)?;
+    for (name, problem) in broken {
+        crate::warnings::push(format!("skipping Router {name}: {problem}"));
+    }
     Ok(bundles)
+}
+
+/// Remove the entry, manifest and index. Members stay in the Library.
+pub fn delete(ws: &Workspace, name: &str) -> Result<()> {
+    let dir = directory(&ws.root, name)?;
+    let _lock = ws.meta.lock()?;
+    ensure!(dir.is_dir(), "no such Router: {name}");
+    fs::remove_dir_all(dir)?;
+    let _ = fs::remove_file(Bundle::cache_path(&ws.root, name)?);
+    Ok(())
+}
+
+/// Rename or redescribe. Both regenerate the entry, so one edited by hand is
+/// refused instead of silently overwritten. Existing links follow the
+/// directory, so callers undeploy before a rename.
+pub fn replace(
+    ws: &Workspace,
+    name: &str,
+    new_name: &str,
+    description: Option<&str>,
+) -> Result<Bundle> {
+    let old = Bundle::open(&ws.root, name)?;
+    let mut new = old.clone();
+    new.name = new_name.into();
+    if let Some(text) = description {
+        new.description = text.trim().into();
+    }
+    new.validate()?;
+    let (from, to) = (directory(&ws.root, name)?, directory(&ws.root, new_name)?);
+    let _lock = ws.meta.lock()?;
+    ensure!(
+        fs::read_to_string(from.join(skill::SKILL_FILE))? == old.entry(),
+        "the entry SKILL.md of {name} was edited by hand. Edit it directly"
+    );
+    if from != to {
+        ensure!(!to.try_exists()?, "Router {new_name} already exists");
+        ensure!(
+            new.preview_index(&ws.root)?
+                .members
+                .iter()
+                .all(|m| m.name != new.name),
+            "a member already declares the name {new_name}"
+        );
+        fs::rename(&from, &to)?;
+        let _ = fs::remove_file(Bundle::cache_path(&ws.root, name)?);
+    }
+    publish(&to.join(MANIFEST), toml::to_string_pretty(&new)?.as_bytes())?;
+    publish(&to.join(skill::SKILL_FILE), new.entry().as_bytes())?;
+    Ok(new)
 }
 
 pub fn in_branch(path: &str, branch: &str) -> bool {
@@ -133,7 +201,7 @@ impl Bundle {
         Ok(bundle)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             !matches!(self.description.trim(), "" | "---")
                 && !self.description.chars().any(char::is_control),
@@ -142,12 +210,11 @@ impl Bundle {
         for (branch, keys) in &self.branches {
             ensure!(
                 branch.is_empty()
-                    || (self.kind == Kind::Tree
-                        && !branch.chars().any(char::is_control)
+                    || (!branch.chars().any(char::is_control)
                         && branch
                             .split('/')
                             .all(|s| util::valid_skill_key(s) && !s.trim().is_empty())),
-                "use a Tree branch like docs/review, or leave it empty"
+                "use a subdirectory like docs/review, or leave it empty for the root"
             );
             for key in keys {
                 ops::require_key(key)?;
@@ -185,15 +252,56 @@ impl Bundle {
         Ok(())
     }
 
+    /// Move keys from exactly `from` into `to`. Other placements stay.
+    pub fn move_keys(&mut self, from: &str, to: &str, keys: &[String]) -> Result<()> {
+        self.remove(Some(from), keys)?;
+        self.add(to, keys);
+        Ok(())
+    }
+
+    /// Move or rename a subdirectory with everything below it. Members merge
+    /// into a destination that already exists.
+    pub fn move_branch(&mut self, from: &str, to: &str) -> Result<()> {
+        ensure!(!from.is_empty(), "name the subdirectory to move");
+        ensure!(
+            !in_branch(to, from),
+            "cannot move a subdirectory into itself"
+        );
+        let moved: Vec<_> = self
+            .branches
+            .keys()
+            .filter(|path| in_branch(path, from))
+            .cloned()
+            .collect();
+        ensure!(!moved.is_empty(), "no such subdirectory: {from}");
+        for path in moved {
+            let keys = self.branches.remove(&path).unwrap();
+            let rest = &path[from.len()..];
+            let target = if to.is_empty() {
+                rest.trim_start_matches('/').to_string()
+            } else {
+                format!("{to}{rest}")
+            };
+            self.branches.entry(target).or_default().extend(keys);
+        }
+        Ok(())
+    }
+
+    /// Drop a subdirectory and everything below it; returns the placements removed.
+    pub fn remove_branch(&mut self, branch: &str) -> Result<usize> {
+        ensure!(!branch.is_empty(), "name the subdirectory to remove");
+        let before: usize = self.branches.values().map(BTreeSet::len).sum();
+        self.branches.retain(|path, _| !in_branch(path, branch));
+        let after: usize = self.branches.values().map(BTreeSet::len).sum();
+        ensure!(before != after, "no such subdirectory: {branch}");
+        Ok(before - after)
+    }
+
     fn entry(&self) -> String {
         let name = &self.name;
-        let tree = if self.kind == Kind::Tree {
-            format!(
-                "- Browse with `skills bundle branches {name} --from .`. Add `--branch PATH` to browse or search a subtree.\n"
-            )
-        } else {
-            String::new()
-        };
+        let tree = format!(
+            "- Members may sit in subdirectories. List them with `skills bundle branches {name} --from .`, and add `--branch PATH` to browse or search only that subtree.\n"
+        );
         format!(
             r#"---
 name: {name}

@@ -83,6 +83,16 @@ fn destinations(ws: &Workspace, project: Option<&Path>) -> Result<Vec<PathBuf>> 
     Ok(result)
 }
 
+/// Existing links to this Router entry in the Global pair, or in a project pair.
+pub fn installed(ws: &Workspace, name: &str, project: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let target = fs::canonicalize(bundle::directory(&ws.root, name)?)?;
+    Ok(destinations(ws, project)?
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .filter(|path| path.is_symlink() && fs::canonicalize(path).ok().as_ref() == Some(&target))
+        .collect())
+}
+
 pub fn plan(
     ws: &Workspace,
     selection: Selection,

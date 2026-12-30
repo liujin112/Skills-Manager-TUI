@@ -26,8 +26,8 @@ use std::path::PathBuf;
 #[derive(Clone)]
 enum Choice {
     Place(bool),
-    Browse(Kind),
-    New(Kind),
+    Browse,
+    New,
     Open(String),
     Branch(String),
     Add,
@@ -58,17 +58,17 @@ impl Page {
 
 enum Prompt {
     Project,
-    Name(Kind),
-    Purpose(Kind, String),
+    Name,
+    Purpose(String),
     Branch(Option<Bundle>),
 }
 impl Prompt {
     fn label(&self) -> &'static str {
         match self {
             Self::Project => "Project directory",
-            Self::Name(_) => "Bundle name · e.g. writing-tools",
-            Self::Purpose(..) => "What does it do? When should it be used?",
-            Self::Branch(_) => "Tree branch · e.g. docs/review (empty for root)",
+            Self::Name => "Router name · e.g. writing-tools",
+            Self::Purpose(_) => "What does it do? When should it be used?",
+            Self::Branch(_) => "Subdirectory · e.g. docs/review (empty for root)",
         }
     }
 }
@@ -107,10 +107,9 @@ impl DeployPicker {
                     "Local · project .agents + .claude".into(),
                     Choice::Place(true),
                 ),
-                ("Tree · add or browse".into(), Choice::Browse(Kind::Tree)),
                 (
-                    "Router · add or browse".into(),
-                    Choice::Browse(Kind::Router),
+                    "Router · add to the root or a subdirectory".into(),
+                    Choice::Browse,
                 ),
             ],
             String::new(),
@@ -138,19 +137,51 @@ impl DeployPicker {
         page.rows[page.list.selected().unwrap_or(0)].1.clone()
     }
 
-    fn browse(&mut self, ctx: &Ctx, kind: Kind) -> Result<()> {
-        let mut rows = vec![(format!("+ New {kind:?}"), Choice::New(kind))];
-        for b in bundle::list(&ctx.ws.root)?
-            .into_iter()
-            .filter(|b| b.kind == kind)
-        {
+    /// Deploy or undeploy one Router entry, from the Router tab.
+    pub fn for_bundle(bundle: Bundle, project: Option<PathBuf>, ctx: &Ctx) -> Self {
+        let mut picker = Self::new(vec![], ctx);
+        if let Some(dir) = project {
+            picker.project = dir;
+        }
+        let state = |project: Option<&std::path::Path>| match paired::installed(
+            ctx.ws,
+            &bundle.name,
+            project,
+        ) {
+            Ok(links) if !links.is_empty() => " · deployed",
+            _ => " · not deployed",
+        };
+        picker.pages = vec![Page::new(
+            format!("Deploy Router · {}", bundle.name),
+            vec![
+                (
+                    format!("Global · ~/.agents + ~/.claude{}", state(None)),
+                    Choice::Place(false),
+                ),
+                (
+                    format!(
+                        "Local · project .agents + .claude{}",
+                        state(Some(&picker.project))
+                    ),
+                    Choice::Place(true),
+                ),
+            ],
+            String::new(),
+        )];
+        picker.bundle = Some(bundle);
+        picker
+    }
+
+    fn browse(&mut self, ctx: &Ctx) -> Result<()> {
+        let mut rows = vec![("+ New Router".to_string(), Choice::New)];
+        for b in bundle::list(&ctx.ws.root)? {
             rows.push((
                 format!("{} · {} · {}", b.name, b.keys().len(), b.description),
                 Choice::Open(b.name),
             ));
         }
         self.pages
-            .push(Page::new(format!("{kind:?}"), rows, String::new()));
+            .push(Page::new("Router".into(), rows, String::new()));
         Ok(())
     }
 
@@ -182,8 +213,7 @@ impl DeployPicker {
             }
         }
         let title = format!(
-            "{:?} · {} / {branch} · {} members",
-            b.kind,
+            "Router · {} / {branch} · {} members",
             b.name,
             index.members.len()
         );
@@ -207,7 +237,7 @@ impl DeployPicker {
         remove: Option<&str>,
     ) -> Result<Vec<Action>> {
         let mut lines = vec![
-            format!("{:?} {} / {branch}", bundle.kind, bundle.name),
+            format!("Router {} / {branch}", bundle.name),
             bundle.description.clone(),
             "No individual deployments will change.".into(),
         ];
@@ -220,7 +250,7 @@ impl DeployPicker {
             lines.extend(self.keys.iter().map(|key| format!("+ {key}")));
         }
         let mut modal = Modal::confirm_write(
-            " Bundle membership ".into(),
+            " Router membership ".into(),
             lines,
             Box::new(move |ws| {
                 let index = bundle.save(ws, previous.as_ref())?;
@@ -241,28 +271,30 @@ impl DeployPicker {
                 ensure!(dir.is_dir(), "project must be a directory");
                 self.project = dir;
                 self.prompt = None;
+                // The rows show where the entry is deployed, so they follow the project.
+                if self.pages.len() == 1
+                    && let Some(b) = self.bundle.clone()
+                {
+                    *self = Self::for_bundle(b, Some(self.project.clone()), ctx);
+                }
             }
-            Prompt::Name(kind) => {
+            Prompt::Name => {
                 ensure!(
                     !skills::bundle::directory(&ctx.ws.root, &value)?.try_exists()?,
-                    "bundle already exists"
+                    "Router already exists"
                 );
-                self.edit(Prompt::Purpose(*kind, value), "");
+                self.edit(Prompt::Purpose(value), "");
             }
-            Prompt::Purpose(kind, name) => {
+            Prompt::Purpose(name) => {
                 ensure!(!value.is_empty(), "enter a description");
-                let b = Bundle::new(name.clone(), *kind, value);
-                if *kind == Kind::Tree {
-                    self.edit(Prompt::Branch(Some(b)), "");
-                } else {
-                    return self.confirm(b, None, "", None);
-                }
+                let b = Bundle::new(name.clone(), Kind::Router, value);
+                self.edit(Prompt::Branch(Some(b)), "");
             }
             Prompt::Branch(new) => {
                 let b = new
                     .clone()
                     .or_else(|| self.bundle.clone())
-                    .context("select a Tree")?;
+                    .context("select a Router")?;
                 return self.confirm(b, self.bundle.clone(), &value, None);
             }
         }
@@ -312,8 +344,8 @@ impl DeployPicker {
                 };
                 return Ok(vec![Action::OpenModal(Box::new(modal))]);
             }
-            Choice::Browse(kind) => self.browse(ctx, kind)?,
-            Choice::New(kind) => self.edit(Prompt::Name(kind), ""),
+            Choice::Browse => self.browse(ctx)?,
+            Choice::New => self.edit(Prompt::Name, ""),
             Choice::Open(name) => {
                 self.bundle = Some(Bundle::open(&ctx.ws.root, &name)?);
                 if let Err(e) = self.open_branch(ctx, String::new(), false) {
@@ -322,14 +354,7 @@ impl DeployPicker {
                 }
             }
             Choice::Branch(branch) => self.open_branch(ctx, branch, false)?,
-            Choice::Add => {
-                let b = self.bundle.clone().unwrap();
-                if b.kind == Kind::Tree {
-                    self.edit(Prompt::Branch(None), &self.page().branch.clone());
-                } else {
-                    return self.confirm(b.clone(), Some(b), "", None);
-                }
-            }
+            Choice::Add => self.edit(Prompt::Branch(None), &self.page().branch.clone()),
             Choice::Index => {
                 let bundle = self.bundle.as_ref().unwrap();
                 bundle.index(&ctx.ws.root, false)?;
@@ -369,7 +394,14 @@ impl DeployPicker {
         if let Some(hints) = self.focus.button_hints() {
             return hints;
         }
-        if self.bundle.is_some() {
+        if self.bundle.is_some() && self.pages.len() == 1 {
+            &[
+                ("Enter", "deploy"),
+                ("u", "undeploy"),
+                ("p", "project path"),
+                ("Esc", "back"),
+            ]
+        } else if self.bundle.is_some() {
             &[
                 ("Enter", "open"),
                 ("x", "remove member"),
@@ -559,7 +591,9 @@ impl DeployPicker {
                 &mut page.list.state,
             );
         }
-        let hint = if self.bundle.is_some() {
+        let hint = if self.bundle.is_some() && self.pages.len() == 1 {
+            "Enter deploy · u undeploy · p project"
+        } else if self.bundle.is_some() {
             "Enter read / choose · x remove · u undeploy"
         } else {
             "p project · u undeploy · a advanced"

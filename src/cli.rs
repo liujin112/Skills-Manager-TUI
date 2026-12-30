@@ -128,7 +128,8 @@ pub enum Command {
     },
     /// Update skills from their remote sources
     Update(UpdateArgs),
-    /// Package skills as one Router or Tree and load members on demand
+    /// Package skills as one Router entry and load members on demand
+    #[command(visible_alias = "router")]
     Bundle {
         #[command(subcommand)]
         command: bundle::Command,

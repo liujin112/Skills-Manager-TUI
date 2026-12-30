@@ -11,7 +11,7 @@ In Library, highlight one skill or use `m` and Space to select several. Press `d
 
 - **Global** links each selected skill in both `~/.agents/skills` and `~/.claude/skills`.
 - **Local** uses the two directories under the displayed project. Press `p` to change it. The initial project is the launch directory or the explicit `--project DIR`. A nested directory stays selected even inside a Git repository.
-- **Tree** and **Router** open the bundle list. Adding skills here changes membership only.
+- **Router** opens the Router list. Adding skills there changes membership only. See [the Router tab](#the-router-tab).
 - To keep choosing individual Agent directories, press `a` in the deployment menu.
 
 Check the preview and press `y` to confirm. To remove the links later, highlight Global or Local and press `u`. A directory linked to its peer is handled once. A conflicting entry or a link outside the pair stops deployment. The manager tries to roll back changes if a later write fails and lists anything it could not restore.
@@ -25,32 +25,70 @@ skills --project ./demo undeploy hello-skill
 
 ## One entry for many skills
 
-Choose a **Router** to search by task, or a **Tree** to organize the same search into branches. Select New, enter a skill name and describe when the client should use the bundle. For a Tree, enter a branch such as `docs/review` or leave it empty. In an existing bundle, use **Add** in the desired branch. Use `x` on a member to remove it from that branch. Select **Deploy Global** or **Deploy Local** inside the bundle to link its single entry. Previously installed individual skills stay in place and appear in the preview.
+A **Router** is one entry skill. The client sees only that entry, asks it for the best match for a task, and loads just that member. A Router starts flat. Put members in subdirectories such as `docs/review` when you want to browse or search a narrower set; one skill can sit in several places.
+
+### The Router tab
+
+Router is the last tab in the tab strip. Reach it with Tab, Shift+Tab or its number, `7` (`6` when Tags are hidden). It lists every Router on the left and the open one on the right, and it works without a Library selection. With no Router yet, the pane says so and `c` creates one.
+
+| Key | In the Router list | Inside a Router |
+| --- | --- | --- |
+| Enter, → | Open the Router | Open a subdirectory, or read a member's `SKILL.md` |
+| `c` | Create a Router. It may start empty | Same |
+| `e` | Pick skills for the root | Pick skills for the open location in a searchable list. Space toggles, Tab reaches Apply |
+| `n` | New subdirectory, then pick its skills | Same, below the open location |
+| Space, `m` | | Mark members for `v` and `x` |
+| `v` | | Move the marked or highlighted members to another subdirectory. On a subdirectory, move or rename it |
+| `x` | Delete the Router. Members stay in the Library | Remove the member or the subdirectory from the Router |
+| `/` | Filter Routers | Filter members here and below |
+| `t` | Test a task against the whole Router | Test within the open subdirectory |
+| `o`, `i`, `u` | Read the entry, read the index, rebuild the index | Same |
+| `b` | Deploy or undeploy the entry, Global or Local | Same |
+| `d`, `r` | Edit the description, rename the Router | `r` on a subdirectory renames it |
+| ←, Esc | Back to the tab strip | Clear results or marks, then go up one level |
+
+`a` opens the same actions as a menu. Each member row shows its key when it differs from the name, where it comes from, whether it is also deployed on its own, and whether the same source appears under another key. A member that is missing from the Library stays listed as unavailable until you restore or remove it. A test reports `match`, `ambiguous` or `no-match` with scores, exactly as the client will see them.
+
+A subdirectory exists while it has members. Removing its last member removes it. Rename and delete need the entry undeployed first, because its links carry the name. Rename and the description rewrite the generated entry; if you edited the entry by hand they stop and leave it alone.
+
+From Library, `d` and then **Router** adds the selected skills instead: choose a Router or **New Router**, then type a subdirectory or leave it empty for the root. Adding skills never changes their own deployments. Inside a Router there, **Deploy Global** or **Deploy Local** links its single entry. Previously installed individual skills stay in place and appear in the preview.
+
+### Commands
+
+`skills router` and `skills bundle` are the same command.
 
 ```sh
-skills bundle create router writing hello-skill -d "Use for drafting greetings"
-skills bundle create tree office --preset daily --branch docs/review -d "Use for office tasks"
-skills bundle add office hello-skill --branch docs/letters
-skills bundle branches office --branch docs
-skills bundle show office
-skills bundle find office "draft greetings" --branch docs
-skills bundle load office --key hello-skill
-skills bundle deploy office --dry-run
-skills bundle deploy office
-skills bundle remove office hello-skill --branch docs/letters
-skills bundle refresh office
-skills bundle undeploy office
+skills router create office -d "Use for office tasks"
+skills router add office hello-skill
+skills router add office --preset daily --branch docs/review
+skills router move office hello-skill --to docs/letters
+skills router move office --branch docs --to writing
+skills router branches office --branch writing
+skills router show office
+skills router find office "draft greetings" --branch writing
+skills router load office --key hello-skill
+skills router deploy office --dry-run
+skills router deploy office
+skills router remove office hello-skill --branch writing/letters
+skills router remove office --branch writing --all
+skills router refresh office
+skills router undeploy office
+skills router rename office desk
+skills router describe desk "Use for desk work"
+skills router delete desk --yes
 ```
 
-A preset supplies a snapshot. To include new members, run `bundle add NAME --preset PRESET` again. One source can serve several branches or bundles. Omitting `--branch` on removal drops the key from every branch. No member files or member symlinks appear below the deployed entry.
+`--branch PATH`, also spelled `--dir PATH`, names a subdirectory; omit it for the root. `move` with keys moves them from `--branch` to `--to`. Without keys it moves that whole subdirectory, and `--to ""` lifts it to the root. A preset supplies a snapshot. To include new members, run `router add NAME --preset PRESET` again. Omitting `--branch` on removal drops the key from every subdirectory. No member files or member symlinks appear below the deployed entry.
+
+**Compatibility:** pre-release builds had two kinds, Router and Tree. `skills bundle create router NAME …` and `skills bundle create tree NAME …` are still accepted, and existing manifests are read as they are: a Tree is shown as a Router with its subdirectories and members intact. Nothing is migrated or rewritten.
 
 The client needs access to `skills` and the Library. In a deployed entry directory, add `--from .` to `find`, `branches` or `load` to resolve the right Library even if the shell uses a different default. Matching uses original names and descriptions, English words and neighboring Chinese characters. An exact name takes priority. For tied matches, choose the specific Library key. If the key is known, load it directly. Resolve scripts and references next to the returned source file.
 
-`find` and `show` check file identities for members only and refresh changed headers. `load` reads the current source directly. `skills rename` maintains references. If someone moves a file by hand, add the new key and remove the unavailable one. After moving a Library, refresh the bundle and recreate deployment links pointing to the old root. Keep `.skills-meta/bundles` with the Library. The local `.skills-meta/.bundle-cache` is disposable and excluded from Skills Manager Git sync.
+`find` and `show` check file identities for members only and refresh changed headers. `load` reads the current source directly. `skills rename` maintains references. If someone moves a file by hand, add the new key and remove the unavailable one. After moving a Library, refresh the Router and recreate deployment links pointing to the old root. Keep `.skills-meta/bundles` with the Library. The local `.skills-meta/.bundle-cache` is disposable and excluded from Skills Manager Git sync.
 
 ## Read and copy Markdown
 
-Press `r` in a skill preview, or open a bundle entry, index or member with Enter. Use the arrows, Page Up, Page Down, Home and End. Press `v` to mark a character, move to extend the selection and press `y` to copy. Without a mark, `y` copies everything. `Y` always copies the full file and `p` copies its path. Esc clears a mark or returns to the previous view.
+Press `r` in a skill preview, or open a Router entry, index or member with Enter. Use the arrows, Page Up, Page Down, Home and End. Press `v` to mark a character, move to extend the selection and press `y` to copy. Without a mark, `y` copies everything. `Y` always copies the full file and `p` copies its path. Esc clears a mark or returns to the previous view.
 
 The reader uses `pbcopy`, `wl-copy` or `xclip`. If that fails, `s` saves the requested text to a private temporary file. Remove the file when finished. Over SSH, `o` sends the text to the terminal via OSC 52. Only use it with a trusted terminal. Check by pasting because terminals can block or truncate clipboard requests.
 

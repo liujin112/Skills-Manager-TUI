@@ -656,6 +656,17 @@ impl Modal {
         Self::PresetSkills(Box::new(SearchView::preset_members(preset, ctx)))
     }
 
+    pub fn router_members(
+        name: &str,
+        branch: &str,
+        members: std::collections::BTreeSet<String>,
+        ctx: &Ctx,
+    ) -> Self {
+        Self::PresetSkills(Box::new(SearchView::bundle_members(
+            name, branch, members, ctx,
+        )))
+    }
+
     pub fn repositories(ctx: &Ctx) -> Self {
         Self::picker(
             " sources ".into(),
@@ -2417,7 +2428,8 @@ Global
   ?                 help (outside text inputs)
   Ctrl-R            rescan      Ctrl-C  quit
   Ctrl-Z  Ctrl-Y    undo and redo the last change
-  1-6               select a tab outside text inputs; focus stays on the tab strip
+  1-7               select a tab outside text inputs; focus stays on the tab strip
+                    Router is the last tab, so the older numbers keep their tabs
   Tab / Shift-Tab   select next / previous tab (close editing dialogs first)
   Enter / Down      enter the selected tab from the tab strip
   Esc / q           return one level inside the current tab; at the tab strip, quit
@@ -2446,12 +2458,28 @@ Library
   t  d  p           selected skills: tags / deploy / add to preset
   Esc               cancel multi-select; Preset actions include selections outside the filter
   u  U              check upstream / update from upstream (Git or archive sources)
-Deployment and bundles
+Deployment
   d                 Global or Local links both .agents/skills and .claude/skills
   p  u  a           project directory / undeploy selected destination / advanced targets
-  Tree / Router     select a bundle or create one. Add selected keys without linking them
-  Enter  x          open branch, entry, index or member / remove member from this branch
+  Router            pick a Router or create one, then name a subdirectory or leave it
+                    empty for the root. Adding skills changes no deployment
+  Enter  x          open subdirectory, entry, index or member / remove member from it
   r                 open raw SKILL.md from a skill preview
+Router
+  One entry skill that finds and loads its members on demand. Members sit at the root
+  or in subdirectories; an older Tree is a Router that already has subdirectories.
+  c                 create a Router; it may start empty
+  Enter / Right     open the Router, a subdirectory, or read a member's SKILL.md
+  e                 pick skills for the open location in a searchable multi-select list
+  n                 new subdirectory such as docs/review, then pick its skills
+  Space / m         mark members; v and x then act on all marked
+  v                 move members to another subdirectory; on a subdirectory, move or rename it
+  x                 remove the member or subdirectory; on the Router list, delete the Router
+  /  t              filter members here and below / test which member a task would get
+  o  i  u           read the entry SKILL.md / read the index / rebuild the index
+  b                 deploy or undeploy the entry, Global or Local
+  d  r              edit the description / rename (undeploy first; both rewrite the entry)
+  Left / Esc        clear results or marks, then parent subdirectory, list, tab strip
   v  arrows  y      mark, extend the selection and copy it. Without a mark, copy everything
   Y  p              copy full Markdown / file path
   o  s              send via OSC 52 (check paste) / save privately to a temporary file

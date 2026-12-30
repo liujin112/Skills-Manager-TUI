@@ -19,12 +19,12 @@ pub struct Members {
     /// Include the current members of this preset
     #[arg(long)]
     preset: Vec<String>,
-    /// Tree path, e.g. docs/review. Omit for the root
-    #[arg(long, default_value = "")]
+    /// Subdirectory inside the Router, e.g. docs/review. Omit for the root
+    #[arg(long, alias = "dir", default_value = "")]
     branch: String,
 }
 impl Members {
-    fn resolve(self, ws: &Workspace) -> Result<(String, Vec<String>)> {
+    fn resolve(self, ws: &Workspace, allow_empty: bool) -> Result<(String, Vec<String>)> {
         let mut keys = self.keys;
         for name in self.preset {
             keys.extend(
@@ -34,18 +34,22 @@ impl Members {
                     .skills,
             );
         }
-        ensure!(!keys.is_empty(), "pass a Library key or --preset NAME");
+        ensure!(
+            allow_empty || !keys.is_empty(),
+            "pass a Library key or --preset NAME"
+        );
         Ok((self.branch, keys))
     }
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List Router and Tree entries
+    /// List Routers
     List,
-    /// Create a single entry from Library keys and/or presets
+    /// Create a Router, empty or from Library keys and/or presets
+    ///
+    /// A leading `router` or `tree` word from older versions is still accepted.
     Create {
-        kind: Kind,
         name: String,
         /// One line describing the responsibility and when to use it
         #[arg(long, short)]
@@ -53,28 +57,52 @@ pub enum Command {
         #[command(flatten)]
         members: Members,
     },
-    /// Add members to a bundle or Tree branch
+    /// Add members to the root or to a subdirectory
     Add {
         name: String,
         #[command(flatten)]
         members: Members,
     },
-    /// Remove keys from all branches, or just the exact --branch
+    /// Remove keys from every subdirectory, or just the exact --branch
     Remove {
         name: String,
-        #[arg(required = true)]
+        #[arg(required_unless_present = "all")]
         keys: Vec<String>,
-        #[arg(long)]
+        #[arg(long, alias = "dir")]
         branch: Option<String>,
+        /// Remove the whole --branch subdirectory and everything below it
+        #[arg(long, requires = "branch", conflicts_with = "keys")]
+        all: bool,
+    },
+    /// Move keys between subdirectories, or a whole subdirectory when no key is given
+    Move {
+        name: String,
+        keys: Vec<String>,
+        /// Where the keys are now, or the subdirectory to move. Omit for the root
+        #[arg(long, alias = "dir", default_value = "")]
+        branch: String,
+        /// Destination subdirectory. Pass "" for the root
+        #[arg(long)]
+        to: String,
+    },
+    /// Rename a Router. Undeploy it first; its links carry the old name
+    Rename { name: String, new_name: String },
+    /// Change the one-line description and regenerate the entry
+    Describe { name: String, description: String },
+    /// Delete a Router. Members stay in the Library
+    Delete {
+        name: String,
+        #[arg(long)]
+        yes: bool,
     },
     /// Show the current index, including unavailable members
     Show { name: String },
     /// Rebuild the local index from source headers
     Refresh { name: String },
-    /// List the next level in a Tree
+    /// List the subdirectories one level below the root or --branch
     Branches {
         name: String,
-        #[arg(long, default_value = "")]
+        #[arg(long, alias = "dir", default_value = "")]
         branch: String,
         #[arg(long)]
         from: Option<PathBuf>,
@@ -83,7 +111,8 @@ pub enum Command {
     Find {
         name: String,
         task: String,
-        #[arg(long, default_value = "")]
+        /// Search only this subdirectory and everything below it
+        #[arg(long, alias = "dir", default_value = "")]
         branch: String,
         #[arg(long, default_value_t = 5)]
         limit: usize,
@@ -116,9 +145,13 @@ pub enum Command {
 impl Command {
     pub fn scope(&self) -> Option<MutationScope> {
         match self {
-            Self::Create { .. } | Self::Add { .. } | Self::Remove { .. } => {
-                Some(MutationScope::Library)
-            }
+            Self::Create { .. }
+            | Self::Add { .. }
+            | Self::Remove { .. }
+            | Self::Move { .. }
+            | Self::Rename { .. }
+            | Self::Describe { .. }
+            | Self::Delete { .. } => Some(MutationScope::Library),
             Self::Deploy { dry_run: false, .. } | Self::Undeploy { dry_run: false, .. } => {
                 Some(MutationScope::Deployment)
             }
@@ -169,18 +202,28 @@ pub fn paired_deploy(ctx: &Ctx, selection: Selection, install: bool, dry_run: bo
     })
 }
 
+/// Global links plus the ones in the current or given project.
+fn installed(ctx: &Ctx, name: &str) -> Result<Vec<String>> {
+    let cwd = std::env::current_dir().ok();
+    let project = ctx.project.as_deref().or(cwd.as_deref());
+    let mut links = paired::installed(&ctx.ws, name, None).unwrap_or_default();
+    if let Some(dir) = project {
+        links.extend(paired::installed(&ctx.ws, name, Some(dir)).unwrap_or_default());
+    }
+    links.dedup();
+    Ok(links
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect())
+}
+
 pub fn run(ctx: &Ctx, command: Command) -> Result<()> {
     let ws = &ctx.ws;
     let root = &ws.root;
     let save = |bundle: Bundle, old: Option<&Bundle>| {
         let index = bundle.save(ws, old)?;
         ctx.out(&bundle, || {
-            println!(
-                "{:?} {} · {} members",
-                bundle.kind,
-                bundle.name,
-                index.members.len()
-            )
+            println!("Router {} · {} members", bundle.name, index.members.len())
         })
     };
     match command {
@@ -188,41 +231,99 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<()> {
             let list = bundle::list(root)?;
             ctx.out(&list, || {
                 for item in &list {
-                    println!("{:?} {} · {}", item.kind, item.name, item.keys().len())
+                    println!("Router {} · {}", item.name, item.keys().len())
                 }
             })
         }
         Command::Create {
-            name,
-            kind,
+            mut name,
             description,
-            members,
+            mut members,
         } => {
-            let (branch, keys) = members.resolve(ws)?;
+            let mut kind = Kind::Router;
+            if !members.keys.is_empty() && matches!(name.as_str(), "router" | "tree") {
+                if name == "tree" {
+                    kind = Kind::Tree;
+                }
+                name = members.keys.remove(0);
+            }
+            let (branch, keys) = members.resolve(ws, true)?;
             let mut bundle = Bundle::new(name, kind, description);
-            bundle.add(&branch, &keys);
+            if !keys.is_empty() {
+                bundle.add(&branch, &keys);
+            }
             save(bundle, None)
         }
         Command::Add { name, members } => {
-            let (branch, keys) = members.resolve(ws)?;
+            let (branch, keys) = members.resolve(ws, false)?;
             let old = Bundle::open(root, &name)?;
             let mut bundle = old.clone();
             bundle.add(&branch, &keys);
             save(bundle, Some(&old))
         }
-        Command::Remove { name, keys, branch } => {
+        Command::Remove {
+            name,
+            keys,
+            branch,
+            all,
+        } => {
             let old = Bundle::open(root, &name)?;
             let mut bundle = old.clone();
-            bundle.remove(branch.as_deref(), &keys)?;
+            if all {
+                bundle.remove_branch(branch.as_deref().unwrap_or_default())?;
+            } else {
+                bundle.remove(branch.as_deref(), &keys)?;
+            }
             save(bundle, Some(&old))
+        }
+        Command::Move {
+            name,
+            keys,
+            branch,
+            to,
+        } => {
+            let old = Bundle::open(root, &name)?;
+            let mut bundle = old.clone();
+            if keys.is_empty() {
+                bundle.move_branch(&branch, &to)?;
+            } else {
+                bundle.move_keys(&branch, &to, &keys)?;
+            }
+            save(bundle, Some(&old))
+        }
+        Command::Rename { name, new_name } => {
+            let links = installed(ctx, &name)?;
+            ensure!(
+                links.is_empty(),
+                "undeploy {name} first: {}",
+                display_safe(&links.join(", "))
+            );
+            let bundle = bundle::replace(ws, &name, &new_name, None)?;
+            ctx.out(&bundle, || println!("Renamed {name} to {new_name}"))
+        }
+        Command::Describe { name, description } => {
+            let bundle = bundle::replace(ws, &name, &name, Some(&description))?;
+            ctx.out(&bundle, || println!("Updated {name}"))
+        }
+        Command::Delete { name, yes } => {
+            ensure!(yes, "pass --yes to delete Router {name}");
+            let links = installed(ctx, &name)?;
+            ensure!(
+                links.is_empty(),
+                "undeploy {name} first: {}",
+                display_safe(&links.join(", "))
+            );
+            bundle::delete(ws, &name)?;
+            ctx.out(&serde_json::json!({"deleted": name}), || {
+                println!("Deleted Router {name}")
+            })
         }
         Command::Show { ref name } | Command::Refresh { ref name } => {
             let bundle = Bundle::open(root, name)?;
             let index = bundle.index(root, matches!(command, Command::Refresh { .. }))?;
             ctx.out(&index, || {
                 println!(
-                    "{:?} {name} · {} members · {} refreshed",
-                    bundle.kind,
+                    "Router {name} · {} members · {} refreshed",
                     index.members.len(),
                     index.refreshed
                 );

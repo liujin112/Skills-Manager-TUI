@@ -109,16 +109,16 @@ fn header(path: PathBuf, previous: Option<&Header>) -> Result<(Header, bool)> {
 }
 
 impl Bundle {
-    pub fn index_path(&self, root: &Path) -> Result<PathBuf> {
-        ensure!(skill::valid_name(&self.name), "invalid bundle name");
+    pub(super) fn cache_path(root: &Path, name: &str) -> Result<PathBuf> {
+        ensure!(skill::valid_name(name), "invalid bundle name");
         checked(
             root,
-            &[
-                paths::META_DIR,
-                ".bundle-cache",
-                &format!("{}.json", self.name),
-            ],
+            &[paths::META_DIR, ".bundle-cache", &format!("{name}.json")],
         )
+    }
+
+    pub fn index_path(&self, root: &Path) -> Result<PathBuf> {
+        Self::cache_path(root, &self.name)
     }
 
     pub fn index(&self, root: &Path, force: bool) -> Result<Index> {

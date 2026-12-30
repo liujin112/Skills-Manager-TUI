@@ -19,8 +19,8 @@ How a Skills Manager Library is laid out on disk, how the manager finds skills i
     ├── repos/<alias>.toml          source, revision, baseline, note per installed skill
     ├── repos/.root.toml            source records for skills outside repos/
     ├── tags/<tag>.toml             one tag definition each
-    ├── bundles/<name>/             one SKILL.md and a portable members.toml
-    ├── .bundle-cache/              disposable, machine-local header indexes
+    ├── bundles/<name>/             one Router: its entry SKILL.md and a portable members.toml
+    ├── .bundle-cache/              disposable, machine-local Router indexes
     ├── presets/<preset>.toml       one preset each
     ├── dictionary.tsv              optional search dictionary (hand-editable)
     ├── .staging/                   in-progress installs and metadata writes
@@ -110,9 +110,9 @@ Write skills into the Library, never into an agent directory.
 
 `--local` uses the launch directory and `--project DIR` selects a deployment project. Both CLI and TUI retain the central Library, including for edits and installs. To open an older project store, pass `--root DIR/.agents/skills` explicitly. Destinations cannot escape a project or overlap the Library.
 
-## Bundles
+## Routers
 
-Keep the generated `SKILL.md` and `members.toml` in `.skills-meta/bundles/NAME` together. Use `skills bundle` to edit membership. Only Library keys and branch paths identify members. Their resources stay beside the original `SKILL.md`. After a source edit or update, `find` and `show` check identities and reread changed headers. `refresh` forces a rebuild. After a manual move, add the new key and remove the old one. Exclude `.skills-meta/.bundle-cache` from any manual Git backup, as it contains resolved local paths.
+Each Router is the directory `.skills-meta/bundles/NAME`. Keep its generated `SKILL.md` and `members.toml` together. Use `skills router` (the same command as `skills bundle`) to edit membership, rename or delete it. Only Library keys and subdirectory paths identify members; `[branches]` in the manifest maps each path, `""` for the root, to its keys. `kind` is `router`, or `tree` for one made by a pre-release build, and both behave the same. Their resources stay beside the original `SKILL.md`. After a source edit or update, `find` and `show` check identities and reread changed headers. `refresh` forces a rebuild. After a manual move, add the new key and remove the old one. Exclude `.skills-meta/.bundle-cache` from any manual Git backup, as it contains resolved local paths.
 
 ## Git backup
 

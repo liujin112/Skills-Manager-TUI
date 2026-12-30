@@ -461,3 +461,157 @@ fn manager_update_is_visible_on_next_query_in_each_bundle() {
         );
     }
 }
+
+#[test]
+fn one_router_kind_grows_subdirectories_moves_renames_and_keeps_old_trees() {
+    let f = Fixture::new();
+    f.write("one", "review", "Review letters", "alpha");
+    f.write("two", "files", "Organize folders", "beta");
+    f.write("three", "tables", "Clean tables", "gamma");
+    let text = |args: &[&str]| f.ok(args).to_string();
+
+    // Empty first, then flat, without naming a kind. `router` is an alias.
+    assert_eq!(
+        f.ok(&["router", "create", "kit", "-d", "Office work"])["kind"],
+        "router"
+    );
+    f.fail(&["bundle", "deploy", "kit", "--dry-run"]);
+    f.ok(&["router", "add", "kit", "one", "two", "three"]);
+    assert_eq!(f.ok(&["bundle", "branches", "kit"]), serde_json::json!({}));
+
+    // Flat to nested: the key leaves the root and nothing else moves.
+    f.ok(&["router", "move", "kit", "one", "--to", "docs/review"]);
+    f.ok(&["router", "move", "kit", "three", "--to", "data"]);
+    f.fail(&["router", "move", "kit", "one", "--to", "docs"]);
+    assert_eq!(
+        f.ok(&["bundle", "branches", "kit"]),
+        serde_json::json!({"data": 1, "docs": 1})
+    );
+    let scoped = f.ok(&["bundle", "find", "kit", "review letters", "--dir", "docs"]);
+    assert_eq!(scoped["hits"][0]["key"], "one");
+    assert_eq!(
+        f.ok(&[
+            "bundle",
+            "find",
+            "kit",
+            "review letters",
+            "--branch",
+            "data"
+        ])["status"],
+        "no-match"
+    );
+    assert_eq!(
+        f.ok(&["bundle", "find", "kit", "organize folders"])["hits"][0]["key"],
+        "two"
+    );
+
+    // A whole subdirectory moves with its levels and merges into the target.
+    f.ok(&[
+        "router", "move", "kit", "--branch", "docs", "--to", "writing",
+    ]);
+    f.fail(&[
+        "router",
+        "move",
+        "kit",
+        "--branch",
+        "writing",
+        "--to",
+        "writing/x",
+    ]);
+    f.fail(&["router", "move", "kit", "--branch", "absent", "--to", "x"]);
+    assert!(text(&["bundle", "show", "kit"]).contains("writing/review"));
+    f.ok(&["router", "move", "kit", "--branch", "data", "--to", ""]);
+    assert_eq!(
+        f.ok(&["bundle", "branches", "kit"]),
+        serde_json::json!({"writing": 1})
+    );
+    f.fail(&["router", "remove", "kit", "--all"]);
+    f.ok(&["router", "remove", "kit", "--branch", "writing", "--all"]);
+    assert_eq!(
+        f.ok(&["bundle", "show", "kit"])["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Both destinations get the entry; a rename or delete waits for undeploy.
+    f.ok(&["bundle", "deploy", "kit"]);
+    for dir in [".agents/skills/kit", ".claude/skills/kit"] {
+        assert!(f.home.join(dir).join("SKILL.md").is_file());
+    }
+    f.fail(&["router", "rename", "kit", "office"]);
+    f.fail(&["router", "delete", "kit", "--yes"]);
+    f.ok(&["bundle", "undeploy", "kit"]);
+    f.ok(&["router", "rename", "kit", "office"]);
+    f.ok(&["router", "describe", "office", "Everyday office work"]);
+    let entry = f.library.join(".skills-meta/bundles/office/SKILL.md");
+    let body = fs::read_to_string(&entry).unwrap();
+    assert!(body.contains("name: office") && body.contains("Everyday office work"));
+    assert!(!body.contains("kit") && !f.library.join(".skills-meta/bundles/kit").exists());
+    assert_eq!(
+        f.ok(&[
+            "bundle",
+            "find",
+            "office",
+            "organize folders",
+            "--from",
+            entry.parent().unwrap().to_str().unwrap()
+        ])["hits"][0]["key"],
+        "two"
+    );
+    // An entry edited by hand is never regenerated over.
+    fs::write(&entry, format!("{body}\nmine\n")).unwrap();
+    f.fail(&["router", "describe", "office", "Other"]);
+    f.fail(&["router", "rename", "office", "kit"]);
+
+    // The older Tree spelling still parses, lists and takes the new commands.
+    f.ok(&[
+        "bundle",
+        "create",
+        "tree",
+        "old",
+        "one",
+        "--branch",
+        "docs/review",
+        "-d",
+        "Old tree",
+    ]);
+    let manifest = f.library.join(".skills-meta/bundles/old/members.toml");
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("kind = \"tree\"")
+    );
+    f.ok(&["router", "add", "old", "two"]);
+    f.ok(&["router", "move", "old", "two", "--to", "docs"]);
+    assert_eq!(
+        f.ok(&["bundle", "branches", "old", "--branch", "docs"]),
+        serde_json::json!({"docs/review": 1})
+    );
+    assert!(
+        fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("kind = \"tree\"")
+    );
+
+    // One damaged manifest neither hides the others nor blocks key renames.
+    fs::write(
+        f.library.join(".skills-meta/bundles/office/members.toml"),
+        "broken",
+    )
+    .unwrap();
+    let names: Vec<_> = f
+        .ok(&["bundle", "list"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["old"]);
+    f.ok(&["rename", "two", "second"]);
+    assert!(text(&["bundle", "show", "old"]).contains("second"));
+    f.fail(&["router", "delete", "office"]);
+    f.ok(&["router", "delete", "office", "--yes"]);
+    assert!(!f.library.join(".skills-meta/bundles/office").exists());
+}
