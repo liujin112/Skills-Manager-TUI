@@ -1172,11 +1172,52 @@ pub enum WriteBack {
 impl WriteBack {
     pub fn apply(&self, ws: &Workspace) -> Result<String> {
         match self {
-            WriteBack::Group(writes) => writes
-                .iter()
-                .map(|write| write.apply(ws))
-                .collect::<Result<Vec<_>>>()
-                .map(|messages| messages.join("; ")),
+            WriteBack::Group(writes) => {
+                for write in writes {
+                    if let Self::TargetDeployment {
+                        agent, expected, ..
+                    } = write
+                    {
+                        anyhow::ensure!(
+                            &crate::ops::targets::scan_deployed(ws, agent)? == expected,
+                            "deployment state changed for {}; refresh and retry",
+                            agent.display_name()
+                        );
+                    }
+                }
+                let mut messages = Vec::new();
+                for (i, write) in writes.iter().enumerate() {
+                    match write.apply(ws) {
+                        Ok(message) => messages.push(message),
+                        Err(error) => {
+                            let mut failures = vec![];
+                            for done in writes[..i].iter().rev() {
+                                if let Self::TargetDeployment {
+                                    agent,
+                                    project,
+                                    expected,
+                                    desired,
+                                } = done
+                                    && let Err(e) = crate::ops::targets::restore_deployed(
+                                        ws,
+                                        agent,
+                                        project.as_deref(),
+                                        desired,
+                                        expected,
+                                    )
+                                {
+                                    failures.push(format!("{}: {e:#}", agent.display_name()));
+                                }
+                            }
+                            if !failures.is_empty() {
+                                bail!("{error:#}; rollback failed: {}", failures.join(", "));
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(messages.join("; "))
+            }
             WriteBack::TargetDeployment {
                 agent,
                 project,
@@ -1491,6 +1532,14 @@ fn preset_rename_plan(ws: &Workspace, from: &str, to: &str) -> Result<Plan> {
 /// An empty plan means the tree already matches; say so rather than opening an
 /// empty confirmation.
 fn links(actions: Vec<Action>, intent: &Intent) -> Result<Plan> {
+    for action in &actions {
+        if let Action::Skip { reason, .. } = action
+            && reason != "already deployed"
+            && reason != "not deployed"
+        {
+            bail!("{}", action.describe());
+        }
+    }
     if actions.iter().any(|a| a.is_change()) {
         Ok(Plan::Links(actions))
     } else {

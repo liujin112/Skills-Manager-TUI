@@ -627,29 +627,48 @@ pub fn set_deployed(
 /// carries the target itself, so undo never needs a persistent target registry.
 pub fn apply_actions(
     ws: &Workspace,
-    agent: &AgentConfig,
+    agents: &[AgentConfig],
     project: Option<&Path>,
     actions: &[super::deploy::Action],
 ) -> Result<(String, Option<crate::history::Intent>)> {
     use super::deploy::{self, Action};
     use crate::history::Intent;
-    if let Some(project) = project {
-        paths::ensure_local_path(project, &agent.skills_path())?;
-    }
     let mut scoped = ws.clone();
-    scoped.config.agents = vec![agent.clone()];
+    scoped.config.agents.clear();
+    for action in actions {
+        let key = match action {
+            Action::Link { agent, .. }
+            | Action::Unlink { agent, .. }
+            | Action::Clean { agent, .. }
+            | Action::Relink { agent, .. }
+            | Action::Mkdir { agent, .. } => agent,
+            Action::Skip { .. } => continue,
+        };
+        if scoped.config.agent(key).is_some() {
+            continue;
+        }
+        let agent = agents
+            .iter()
+            .find(|a| a.key == *key)
+            .ok_or_else(|| anyhow::anyhow!("unknown deployment target {key}"))?;
+        if let Some(project) = project {
+            paths::ensure_local_path(project, &agent.skills_path())?;
+        }
+        scoped.config.agents.push(agent.clone());
+    }
     scoped.project = project.map(Path::to_path_buf);
     let snap = scoped.scan_for_links()?;
     if let Some(pending) = super::name_choices::Pending::for_actions(&scoped, &snap, actions)? {
         return Err(pending.into());
     }
-    let before = deployed_in(&snap, agent);
     // Copies, broken links and whole-directory links cannot be restored from a
     // set of installed skill keys. Keep their maintenance out of reversible history.
     let irreversible = actions.iter().any(|a| match a {
         Action::Relink { .. } => true,
         Action::Clean { .. } => true,
-        Action::Unlink { skill, .. } => !before.contains(skill),
+        Action::Unlink { skill, agent, .. } => !snap
+            .get(skill)
+            .is_some_and(|r| r.deploy.get(agent) == Some(&crate::reconcile::DeployState::Deployed)),
         _ => false,
     });
     let changed = deploy::apply(actions)?;
@@ -661,13 +680,25 @@ pub fn apply_actions(
             what: message.clone(),
         })
     } else {
-        let after = scan_deployed(&scoped, agent)?;
-        (before != after).then(|| Intent::TargetDeployment {
-            agent: agent.clone(),
-            project: project.map(Path::to_path_buf),
-            before,
-            after,
-        })
+        let updated = scoped.scan_for_links()?;
+        let mut changed = Vec::new();
+        for agent in &scoped.config.agents {
+            let before = deployed_in(&snap, agent);
+            let after = deployed_in(&updated, agent);
+            if before != after {
+                changed.push(Intent::TargetDeployment {
+                    agent: agent.clone(),
+                    project: scoped.project.clone(),
+                    before,
+                    after,
+                });
+            }
+        }
+        match changed.len() {
+            0 => None,
+            1 => changed.pop(),
+            _ => Some(Intent::Group(changed)),
+        }
     };
     Ok((message, intent))
 }

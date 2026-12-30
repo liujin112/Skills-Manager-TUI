@@ -193,7 +193,13 @@ impl Pending {
     }
 
     pub fn keys(&self) -> Vec<String> {
-        self.changes.iter().flat_map(|c| c.after.clone()).collect()
+        self.changes
+            .iter()
+            .flat_map(|c| c.before.symmetric_difference(&c.after))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
     /// `None` explicitly means keep none. An agent-owned copy is archived,
     /// never deleted. Library source directories always remain in the library.
@@ -253,19 +259,28 @@ impl Pending {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        for path in archives {
+        for (i, path) in archives.into_iter().enumerate() {
             let backup = path
                 .parent()
                 .and_then(|p| p.parent())
                 .ok_or_else(|| anyhow::anyhow!("invalid archive path"))?
                 .join(".skills-manager-backups")
                 .join(format!("{stamp}-{}", std::process::id()))
+                .join(i.to_string())
                 .join(path.file_name().unwrap());
             if let Err(error) = std::fs::create_dir_all(backup.parent().unwrap())
                 .and_then(|_| std::fs::rename(&path, &backup))
             {
                 for (source, destination) in moved.iter().rev() {
-                    let _ = std::fs::rename(destination, source);
+                    if source.symlink_metadata().is_ok()
+                        || std::fs::rename(destination, source).is_err()
+                    {
+                        return Err(anyhow::anyhow!(
+                            "{error}; failed to restore {}, archive kept at {}",
+                            source.display(),
+                            destination.display()
+                        ));
+                    }
                 }
                 return Err(error.into());
             }
@@ -296,6 +311,14 @@ impl Pending {
                 }
                 Err(error) => {
                     let mut failures = Vec::new();
+                    match targets::scan_deployed(ws, &change.agent) {
+                        Ok(current) if current != change.before => applied.push(Change {
+                            after: current,
+                            ..change.clone()
+                        }),
+                        Err(e) => failures.push(format!("{}: {e:#}", change.agent.skills_dir)),
+                        _ => {}
+                    }
                     for done in applied.iter().rev() {
                         if let Err(rollback) = targets::restore_deployed(
                             ws,

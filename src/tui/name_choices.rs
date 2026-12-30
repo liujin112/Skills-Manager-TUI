@@ -79,7 +79,8 @@ impl NameChoices {
                     summary,
                     Box::new(move |ws| pending.apply(ws, &choices)),
                 )
-                .in_background(keys.clone()),
+                .in_background(keys.clone())
+                .deployment_only(),
             )),
             Action::Toast(format!("{} selected skills await confirmation", keys.len())),
         ]

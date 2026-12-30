@@ -436,19 +436,19 @@ impl AgentsView {
                 )),
 
                 Action::ApplyLinks { title: _, actions } => {
-                    let agent = agent.clone();
+                    let agents = data.0.config.agents.clone();
                     let project = project.clone();
                     Action::deployment(Action::WriteMeta(Box::new(move |ws| {
                         skills::ops::targets::apply_actions(
                             ws,
-                            &agent,
+                            &agents,
                             project.as_deref(),
                             &actions,
                         )
                     })))
                 }
                 Action::ConfirmLinks { title, actions } => {
-                    let agent = agent.clone();
+                    let agents = data.0.config.agents.clone();
                     let project = project.clone();
                     let removes = actions.iter().any(|action| {
                         matches!(
@@ -472,7 +472,7 @@ impl AgentsView {
                         Box::new(move |ws| {
                             skills::ops::targets::apply_actions(
                                 ws,
-                                &agent,
+                                &agents,
                                 project.as_deref(),
                                 &actions,
                             )

@@ -2046,10 +2046,14 @@ fn write_actions(
     } else {
         action
     };
-    let mut out = vec![Action::CloseModal, action];
     if let Some(step) = then {
-        out.push(Action::Step(step));
+        let mut actions = vec![action, Action::Step(step)];
+        if let Some(after) = after {
+            actions.push(*after);
+        }
+        return vec![Action::SubmitInput(actions)];
     }
+    let mut out = vec![Action::CloseModal, action];
     if let Some(action) = after {
         out.push(*action);
     }

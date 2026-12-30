@@ -1517,3 +1517,39 @@ fn adopt_validates_namespace_and_keeps_declared_link() {
     assert!(install::adopt(&ws, &f.agent_a.join("item"), None).is_err());
     assert!(f.root.join(&key).is_dir());
 }
+
+#[test]
+fn scoped_actions_undo_the_columns_that_changed() {
+    let f = Fixture::new("multi-column");
+    f.add_skill("item", "test");
+    let ws = f.ws();
+    let snap = ws.scan().unwrap();
+    let agents = &ws.config.agents;
+    let plan = deploy::plan_deploy(&ws, &snap, &["item".into()], &["b".into()]).unwrap();
+    let (_, intent) = skills::ops::targets::apply_actions(&ws, agents, None, &plan).unwrap();
+    let intent = intent.unwrap();
+    assert!(matches!(&intent,Intent::TargetDeployment{agent,..} if agent.key=="b"));
+    let skills::history::Plan::Write { apply, .. } =
+        skills::history::undo_plan(&ws, &ws.scan().unwrap(), &intent).unwrap()
+    else {
+        panic!()
+    };
+    apply.apply(&ws).unwrap();
+    assert!(!f.agent_b.join("item").is_symlink());
+    let plan = deploy::plan_deploy(
+        &ws,
+        &ws.scan().unwrap(),
+        &["item".into()],
+        &["a".into(), "b".into()],
+    )
+    .unwrap();
+    let (_, intent) = skills::ops::targets::apply_actions(&ws, agents, None, &plan).unwrap();
+    let skills::history::Plan::Write { apply, .. } =
+        skills::history::undo_plan(&ws, &ws.scan().unwrap(), &intent.unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    std::fs::remove_file(f.agent_a.join("item")).unwrap();
+    assert!(apply.apply(&ws).is_err());
+    assert!(f.agent_b.join("item").is_symlink());
+}
