@@ -627,6 +627,20 @@ impl MetaStore {
         }
         Ok(())
     }
+    pub(crate) fn check_rename(&self, old: &str, new: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.load(new)?.is_none(),
+            "destination metadata already exists"
+        );
+        if let Some(meta) = self.load(old)? {
+            let path = self.path(new);
+            let mut doc = Self::read(&path)?;
+            Self::put(&mut doc, new, &meta)?;
+            validate_repository_document(&path, &doc)?;
+        }
+        Ok(())
+    }
+
     pub fn rename(&self, old: &str, new: &str) -> Result<()> {
         crate::ops::require_key(new)?;
         if old == new {
@@ -652,6 +666,7 @@ impl MetaStore {
             source["skills"][Self::entry(new)] = entry;
             return write_atomic(&from, source.to_string().as_bytes());
         }
+        let existed = to.try_exists()?;
         let original = Self::read(&to)?;
         let mut target = original.clone();
         if target.get("skills").is_none() {
@@ -661,7 +676,11 @@ impl MetaStore {
         Self::put(&mut target, new, &meta)?;
         write_atomic(&to, target.to_string().as_bytes())?;
         if let Err(error) = write_atomic(&from, source.to_string().as_bytes()) {
-            write_atomic(&to, original.to_string().as_bytes())?;
+            if existed {
+                write_atomic(&to, original.to_string().as_bytes())?;
+            } else {
+                std::fs::remove_file(&to)?;
+            }
             return Err(error);
         }
         Ok(())

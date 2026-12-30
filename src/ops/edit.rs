@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::hash::{HASH_ALGO, hash_directory};
 use crate::meta::{Baseline, SkillMeta};
 use crate::ops::{deploy, require_key};
-use crate::reconcile::{AgentDirMode, EntryState, SkillStatus, Snapshot};
+use crate::reconcile::{AgentDirMode, DeployState, SkillStatus, Snapshot};
 use anyhow::{Context, Result, bail};
 
 /// Load metadata without registering a content baseline for local skills.
@@ -183,48 +183,49 @@ pub fn rename(ws: &Workspace, snap: &Snapshot, old: &str, new: &str) -> Result<V
     if !from.is_dir() {
         bail!("no such skill: {old}");
     }
-    if to.exists() || ws.meta.exists(new) {
+    if to.exists() || to.is_symlink() || ws.meta.exists(new) {
         bail!("{new} already exists");
     }
-    let deployment_name = snap
-        .get(old)
-        .and_then(|record| record.deployment_name())
-        .context("skill has no valid declared name")?
-        .to_string();
+    let record = snap.get(old).context("missing skill")?;
+    record
+        .deployment_name()
+        .context("skill has no valid declared name")?;
+    ws.meta.check_rename(old, new)?;
+    let presets = ws.presets.list()?;
     let mut log = Vec::new();
-    // Drop old links first so no agent sees a dangling link longer than necessary.
+    // Select by target identity. Another skill may have the same name.
     let agents: Vec<String> = snap
         .agents
         .iter()
         .filter(|a| {
             a.mode == AgentDirMode::Real
-                && matches!(a.entries.get(&deployment_name), Some(EntryState::Deployed))
+                && record.deploy.get(&a.key) == Some(&DeployState::Deployed)
         })
         .map(|a| a.key.clone())
         .collect();
     let unlink = deploy::plan_undeploy(ws, snap, &[old.to_string()], &agents)?;
-    deploy::apply(&unlink)?;
+    deploy::preflight(&unlink)?;
     let parent = to.parent().context("missing parent")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("creating skill directory {}", parent.display()))?;
     std::fs::rename(&from, &to)
         .with_context(|| format!("renaming {} to {}", from.display(), to.display()))?;
-    log.push(format!("renamed directory {old} -> {new}"));
-    Config::rename_tag_skill(&ws.root, old, Some(new))?;
-    ws.meta.rename(old, new)?;
-    let mut linked = std::collections::BTreeSet::new();
-    for a in &agents {
-        let cfg = ws.config.agent(a).context("agent vanished")?;
-        let link = cfg.skills_path().join(&deployment_name);
-        if link == to || !linked.insert(link.clone()) {
-            continue;
-        }
-        std::os::unix::fs::symlink(&to, &link)?;
-        log.push(format!("relinked {a}/{new}"));
+    if let Err(e) = ws.meta.rename(old, new) {
+        std::fs::rename(&to, &from).context("restoring skill after metadata failure")?;
+        return Err(e);
     }
+    log.push(format!("renamed directory {old} -> {new}"));
+    deploy::apply(&unlink)?;
+    for action in &unlink {
+        if let deploy::Action::Unlink { agent, path, .. } = action {
+            std::os::unix::fs::symlink(&to, path)?;
+            log.push(format!("relinked {agent}/{new}"));
+        }
+    }
+    Config::rename_tag_skill(&ws.root, old, Some(new))?;
     crate::bundle::change_key(ws, old, Some(new))?;
     // Presets refer to skills by key.
-    for mut p in ws.presets.list()? {
+    for mut p in presets {
         if p.skills.iter().any(|s| s == old) {
             for s in p.skills.iter_mut() {
                 if s == old {
@@ -469,26 +470,35 @@ fn remove_with_policy(
     }
     let mut log = Vec::new();
     if deployment == DeploymentRemoval::Undeploy {
-        let agents: Vec<String> = snap
-            .agents
-            .iter()
-            .filter(|a| {
-                a.mode == AgentDirMode::Real
-                    && rec
-                        .deployment_name()
-                        .is_some_and(|name| a.entries.contains_key(name))
-            })
-            .map(|a| a.key.clone())
-            .collect();
-        if !agents.is_empty() {
-            let unlink = deploy::plan_undeploy(ws, snap, &[key.to_string()], &agents)?;
-            for a in &unlink {
-                if a.is_change() {
-                    log.push(a.describe());
+        // Also find links deployed before the declared name changed.
+        let mut unlink = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for report in &snap.agents {
+            if report.mode != AgentDirMode::Real {
+                continue;
+            }
+            let dir = report.skills_dir.canonicalize()?;
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+            for name in report.entries.keys() {
+                let path = dir.join(name);
+                if crate::util::link_target_abs(&path).is_some_and(|target| {
+                    target == rec.path
+                        || (target.file_name() == rec.path.file_name()
+                            && target
+                                .parent()
+                                .and_then(|p| p.canonicalize().ok())
+                                .as_deref()
+                                == rec.path.parent())
+                }) {
+                    let action = deploy::Action::unlink(report.key.clone(), key.into(), path)?;
+                    log.push(action.describe());
+                    unlink.push(action);
                 }
             }
-            deploy::apply(&unlink)?;
         }
+        deploy::apply(&unlink)?;
     }
     if !keep_meta {
         // A kept metadata record represents a deliberately restorable Missing
@@ -503,7 +513,7 @@ fn remove_with_policy(
         ws.meta.remove(key)?;
         log.push("removed metadata".into());
     }
-    if rec.status.is_present() || rec.path.exists() {
+    if rec.status.is_present() || rec.path.exists() || rec.path.is_symlink() {
         // The writes above took time; look again before the step that cannot
         // be taken back.
         if let Some(confirmed) = confirmed {

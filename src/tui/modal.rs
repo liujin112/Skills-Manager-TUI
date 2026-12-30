@@ -19,7 +19,7 @@ use ratatui::widgets::{List, ListItem, Paragraph, Wrap};
 use skills::history;
 use skills::ops::update::{self, FileChange, Prepared, Take};
 use skills::ops::{MutationScope, deploy, edit, install};
-use skills::reconcile::{AgentDirMode, EntryState, SkillStatus};
+use skills::reconcile::{AgentDirMode, DeployState, SkillStatus};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -456,9 +456,11 @@ impl Modal {
         }
         for a in &ctx.snap.agents {
             if a.mode == AgentDirMode::Real
-                && matches!(a.entries.get(old), Some(EntryState::Deployed))
+                && let Some(record) = ctx.snap.get(old)
+                && record.deploy.get(&a.key) == Some(&DeployState::Deployed)
+                && let Some(name) = record.deployment_name()
             {
-                lines.push(format!("link       {}/{old} → {}/{new}", a.key, a.key));
+                lines.push(format!("link       {}/{name} → {new}/", a.key));
             }
         }
         for p in ctx.snap.presets.by_name.values() {
@@ -2127,8 +2129,8 @@ fn submit(kind: &InputKind, value: String, ctx: &Ctx) -> Vec<Action> {
             if !skills::util::valid_skill_key(name) {
                 return vec![Action::Error(format!("invalid local name: {name:?}"))];
             }
-            let new = if skill.starts_with("repos/") {
-                format!("{}/{}", skill.rsplit_once('/').unwrap().0, name)
+            let new = if let Some((parent, _)) = skill.rsplit_once('/') {
+                format!("{parent}/{name}")
             } else {
                 name.to_string()
             };

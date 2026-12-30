@@ -267,7 +267,12 @@ fn install_local_rename_remove() {
     edit::remove(&ws, &snap, "renamed", false).unwrap();
     let snap = ws.scan().unwrap();
     assert!(snap.get("renamed").is_none());
-    assert!(!f.agent_a.join("srcskill").exists());
+    assert!(
+        std::fs::symlink_metadata(f.agent_a.join("srcskill"))
+            .unwrap_err()
+            .kind()
+            == std::io::ErrorKind::NotFound
+    );
     assert!(!ws.meta.exists("renamed"));
 }
 
@@ -1460,4 +1465,33 @@ fn relink_preserves_git_even_if_created_after_planning() {
     let retry = deploy::plan_relink(&ws, &ws.scan().unwrap(), "a", &[]).unwrap();
     assert!(matches!(&retry[0],Action::Skip{reason,..} if reason.contains(".git")));
     assert!(path.join(".git/HEAD").is_file());
+}
+
+#[test]
+fn rename_preserves_other_owner_and_remove_finds_stale_name() {
+    let f = Fixture::new("rename-other");
+    f.add_skill("first", "keys");
+    let ws = f.ws();
+    std::fs::create_dir_all(f.root.join("second")).unwrap();
+    std::fs::copy(
+        f.root.join("first/SKILL.md"),
+        f.root.join("second/SKILL.md"),
+    )
+    .unwrap();
+    deploy::apply(
+        &deploy::plan_deploy(&ws, &ws.scan().unwrap(), &["first".into()], &["a".into()]).unwrap(),
+    )
+    .unwrap();
+    edit::rename(&ws, &ws.scan().unwrap(), "second", "other").unwrap();
+    assert_eq!(
+        f.agent_a.join("first").canonicalize().unwrap(),
+        f.root.join("first")
+    );
+    std::fs::write(
+        f.root.join("first/SKILL.md"),
+        "---\nname: changed\ndescription: ok\n---\n",
+    )
+    .unwrap();
+    edit::remove(&ws, &ws.scan().unwrap(), "first", false).unwrap();
+    assert!(!f.agent_a.join("first").is_symlink());
 }
