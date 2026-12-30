@@ -385,3 +385,45 @@ pub(crate) fn declare_current(root: &Path) -> std::result::Result<bool, Migratio
         source,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::migration::{plan::FileOp, snapshot::RelPath};
+
+    #[test]
+    fn revalidation_accepts_an_alias_but_refuses_an_unrelated_destination() {
+        let temp = crate::ops::DownloadDir::new("migration-destinations").unwrap();
+        let root = temp.path();
+        let dir = crate::paths::meta_dir(root).join("presets");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("before.toml");
+        let target = dir.join("after.toml");
+        let bytes = b"name = 'after'\n";
+        fs::write(&source, bytes).unwrap();
+        let plan = Plan {
+            ops: vec![
+                FileOp {
+                    phase: Phase::Presets,
+                    path: RelPath::new("presets/before.toml").unwrap(),
+                    before: Some(bytes.to_vec()),
+                    after: None,
+                },
+                FileOp {
+                    phase: Phase::Presets,
+                    path: RelPath::new("presets/after.toml").unwrap(),
+                    before: None,
+                    after: Some(bytes.to_vec()),
+                },
+            ],
+        };
+        // Exercise the same-inode check even on case-sensitive Linux.
+        fs::hard_link(&source, &target).unwrap();
+        revalidate(root, &plan).unwrap();
+        fs::remove_file(&target).unwrap();
+        fs::write(&target, bytes).unwrap();
+        let error = revalidate(root, &plan).unwrap_err().to_string();
+        assert!(error.contains("after.toml") && error.contains("appeared"));
+        assert_eq!(fs::read(target).unwrap(), bytes);
+    }
+}
