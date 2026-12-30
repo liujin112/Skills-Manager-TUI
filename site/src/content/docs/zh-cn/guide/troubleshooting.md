@@ -35,7 +35,7 @@ skills install owner/repo --list
 - 新的归档 URL 需要 `--source-name NAME`。
 - `--branch` 只适用于 Git 来源。
 
-归档会保留最外层目录。`--name` 只修改单个所选技能的本地目录名。本地路径会直接复制，`--list` 不会预览本地安装。缺少发布资产或校验文件时，安装器不支持该 tag 和 target 组合。前提条件和支持的来源形式见[安装](../installation/)与[Library 和来源](../library/)。
+归档会保留最外层目录。`--name` 只修改单个所选技能的本地目录名。本地路径会直接复制，每次安装一个技能目录；`--list` 会列出该路径下的技能目录。缺少发布资产或校验文件时，安装器不支持该 tag 和 target 组合。前提条件和支持的来源形式见[安装](../installation/)与[Library 和来源](../library/)。
 
 ## Agent 没有看到技能
 

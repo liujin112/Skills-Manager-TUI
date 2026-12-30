@@ -1456,14 +1456,16 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
                 vec![]
             };
             if a.list || paths.is_empty() {
-                return ctx.out(&serde_json::json!({"repository": fetched.repository, "choices": fetched.choices, "invalid": fetched.invalid, "installed": []}), || {
-                    println!("{} — select paths with --select PATH or --all", fetched.repository.display_name());
-                    for path in &fetched.choices {
-                        let display = if path.is_empty() { "." } else { path };
-                        if let Some(error) = fetched.invalid.get(path) { println!("{display} [invalid: {error}]"); }
-                        else { println!("{display}"); }
-                    }
-                });
+                return print_listing(
+                    ctx,
+                    Some(&fetched.repository),
+                    &format!(
+                        "{} — select paths with --select PATH or --all",
+                        fetched.repository.display_name()
+                    ),
+                    &fetched.choices,
+                    &fetched.invalid,
+                );
             }
             let mut names = BTreeMap::new();
             for pair in &a.local_names {
@@ -1517,6 +1519,27 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
         a.source_name.is_none(),
         "--source-name applies to Git repositories and URL packages, not local skills"
     );
+    if a.list
+        && let install::InstallRef::Local(path) = &r
+    {
+        let shown = path.display();
+        anyhow::ensure!(path.is_dir(), "{shown} is not a directory");
+        let (choices, invalid) = skills::repository::find_skills(path, None, &mut |_| {})?;
+        anyhow::ensure!(
+            !choices.is_empty(),
+            "no SKILL.md found in {shown}; dot-directories and symlinks are not searched"
+        );
+        // A local install takes one skill directory; --select and --all do not apply.
+        let mut valid = choices.iter().filter(|p| !invalid.contains_key(*p));
+        let hint = match (valid.next(), valid.next()) {
+            (None, _) => "no valid skill to install".to_string(),
+            (Some(only), None) if only.is_empty() => {
+                format!("install it with: skills install {shown}")
+            }
+            _ => format!("install one by passing its directory: skills install {shown}/SKILL"),
+        };
+        return print_listing(ctx, None, &format!("{shown} — {hint}"), &choices, &invalid);
+    }
     let key = install::install(&ctx.ws, &r, a.name.as_deref())?;
     let deployment = if a.deploy_to.is_empty() {
         None
@@ -1531,6 +1554,29 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
         || {
             println!("installed {key}");
             if let Some(report) = &deployment { print_deployment(report); }
+        },
+    )
+}
+
+fn print_listing(
+    ctx: &Ctx,
+    repository: Option<&skills::repository::Repository>,
+    heading: &str,
+    choices: &[String],
+    invalid: &BTreeMap<String, String>,
+) -> Result<()> {
+    ctx.out(
+        &serde_json::json!({"repository": repository, "choices": choices, "invalid": invalid, "installed": []}),
+        || {
+            println!("{heading}");
+            for path in choices {
+                let display = if path.is_empty() { "." } else { path };
+                if let Some(error) = invalid.get(path) {
+                    println!("{display} [invalid: {error}]");
+                } else {
+                    println!("{display}");
+                }
+            }
         },
     )
 }

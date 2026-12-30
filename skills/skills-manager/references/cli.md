@@ -64,7 +64,7 @@ skills repos rename ALIAS DISPLAY-NAME        # display name only; nothing moves
 | `--branch REF` | Git branch or tag (not for archives) |
 | `--deploy AGENT` | Deploy right after installing; repeatable |
 
-Only `--name` and `--deploy` apply to a local-path install. The other options select from Git repositories and archives; with a local path they are ignored, and `--source-name` is an error. With several skills in a source and no selection, `install` prints the choices and installs nothing; it never prompts.
+Only `--name` and `--deploy` apply to a local-path install, which takes one skill directory; `--list` prints the skill directories below the path. The other options select from Git repositories and archives; with a local path they are ignored, and `--source-name` is an error. With several skills in a source and no selection, `install` prints the choices and installs nothing; it never prompts.
 
 `adopt PATH` copies a skill directory into the Library and then deletes the original. When PATH is directly inside a configured agent's skills directory, a symlink to the Library copy replaces it. For a skill already directly in the root, `adopt` only writes a local source record, and it refuses `--name` there (use `rename`).
 

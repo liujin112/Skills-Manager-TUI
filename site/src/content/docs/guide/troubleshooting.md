@@ -35,7 +35,7 @@ skills install owner/repo --list
 - Give a new archive URL a `--source-name NAME`.
 - Use `--branch` only with Git sources.
 
-Archives preserve their top-level directory. `--name` changes the local directory for one selected skill. Installing a local path copies it directly; `--list` does not preview a local installation. If a release asset or checksum is missing, the installer does not support that tag and target combination. See [Installation](../installation/) and [Library and sources](../library/) for prerequisites and supported source forms.
+Archives preserve their top-level directory. `--name` changes the local directory for one selected skill. Installing a local path copies it directly; it takes one skill directory, and `--list` shows the ones below a path. If a release asset or checksum is missing, the installer does not support that tag and target combination. See [Installation](../installation/) and [Library and sources](../library/) for prerequisites and supported source forms.
 
 ## An Agent does not see a skill
 
