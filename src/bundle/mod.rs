@@ -51,6 +51,10 @@ fn checked(root: &Path, parts: &[&str]) -> Result<PathBuf> {
 
 // Never follow a pre-existing temporary link, even in a shared Library.
 fn publish(path: &Path, data: &[u8]) -> Result<()> {
+    publish_inner(path, data).with_context(|| format!("writing {}", path.display()))
+}
+
+fn publish_inner(path: &Path, data: &[u8]) -> Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let dir = path.parent().context("missing bundle directory")?;
     fs::create_dir_all(dir)?;
@@ -66,7 +70,16 @@ fn publish(path: &Path, data: &[u8]) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    if let Err(e) = file.write_all(data).and_then(|_| fs::rename(&tmp, path)) {
+    let mut write = || -> std::io::Result<()> {
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && meta.is_file()
+        {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.write_all(data)?;
+        fs::rename(&tmp, path)
+    };
+    if let Err(e) = write() {
         let _ = fs::remove_file(tmp);
         return Err(e.into());
     }
@@ -439,7 +452,7 @@ Run these commands in the directory containing this entry. Pass task text and ke
     fn stage(&self, root: &Path, dir: &Path, entry: &str) -> Result<()> {
         checked(root, &[paths::META_DIR, ".staging"])?;
         let stage = ops::fresh_staging(root, "bundle")?;
-        fs::create_dir(&stage)?;
+        fs::create_dir(&stage).with_context(|| format!("creating {}", stage.display()))?;
         let result = (|| -> Result<()> {
             fs::write(stage.join(MANIFEST), toml::to_string_pretty(self)?)?;
             fs::write(stage.join(skill::SKILL_FILE), entry)?;
@@ -450,7 +463,7 @@ Run these commands in the directory containing this entry. Pass task text and ke
         if result.is_err() {
             let _ = fs::remove_dir_all(stage);
         }
-        result
+        result.with_context(|| format!("creating Router at {}", dir.display()))
     }
 
     /// Compare with the preview before writing. Membership edits replace only
@@ -496,6 +509,7 @@ Run these commands in the directory containing this entry. Pass task text and ke
 /// Called by the same operations that maintain preset references. Never infer
 /// a replacement from a declared name, which need not be unique.
 pub(crate) fn change_key(ws: &Workspace, old: &str, new: Option<&str>) -> Result<()> {
+    let _lock = ws.meta.lock()?;
     for previous in list(&ws.root)? {
         let mut bundle = previous.clone();
         for keys in bundle.branches.values_mut() {
@@ -507,7 +521,11 @@ pub(crate) fn change_key(ws: &Workspace, old: &str, new: Option<&str>) -> Result
         }
         if bundle != previous {
             bundle.tidy();
-            bundle.save(ws, Some(&previous))?;
+            // A key move preserves identity. Revalidating today's headers as
+            // new members could strand a rename after the directory moved.
+            bundle.validate()?;
+            let path = directory(&ws.root, &bundle.name)?.join(MANIFEST);
+            publish(&path, toml::to_string_pretty(&bundle)?.as_bytes())?;
         }
     }
     Ok(())

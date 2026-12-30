@@ -289,6 +289,14 @@ fn deployment_is_one_link_per_directory_and_preserves_independent_members() {
             );
         }
         run(&["bundle", "undeploy", "office"]);
+        for target in [".agents/skills", ".claude/skills"] {
+            assert_eq!(
+                fs::symlink_metadata(base.join(target).join("office"))
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
         run(&["bundle", "undeploy", "office"]);
         assert_eq!(
             base.join(".agents/skills/invoice").is_symlink(),
@@ -337,7 +345,15 @@ fn unsafe_branches_alias_cycles_and_name_collisions_never_replace_data() {
     symlink("loop", f.library.join("loop")).unwrap();
     symlink(&f.home, f.library.join("escape")).unwrap();
     fs::write(f.home.join("SKILL.md"), "---\nname: outside\n---\n").unwrap();
-    for key in ["../outside", "loop", "escape", ".skills-meta/bundles/work"] {
+    f.write("../outside", "outside", "test", "body");
+    f.write(".skills-meta/bundles/inside", "inside", "test", "body");
+    for key in [
+        "../outside",
+        "loop",
+        "escape",
+        ".skills-meta/bundles/inside",
+        ".skills-meta/bundles/work",
+    ] {
         f.fail(&[
             "bundle",
             "create",
@@ -716,4 +732,23 @@ fn empty_subdirectories_persist_until_removed_and_tags_add_search_words() {
         f.ok(&["router", "find", "kit", "按合同号下载"])["hits"][0]["key"],
         "fetch"
     );
+}
+
+#[test]
+fn rename_keeps_router_members_after_name_drift() {
+    let f = Fixture::new();
+    f.write("one", "original", "one", "body");
+    f.write("two", "other", "two", "body");
+    f.ok(&["router", "create", "work", "one", "two", "-d", "Test"]);
+    let manifest = f.library.join(".skills-meta/bundles/work/members.toml");
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o640)).unwrap();
+    f.write("one", "work", "changed", "body");
+    f.ok(&["rename", "two", "second"]);
+    assert!(fs::read_to_string(&manifest).unwrap().contains("second"));
+    assert_eq!(
+        manifest.metadata().unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    f.ok(&["rename", "one", "first"]);
+    assert!(fs::read_to_string(&manifest).unwrap().contains("first"));
 }

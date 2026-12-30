@@ -87,10 +87,11 @@ impl Index {
             .collect();
         let mut hits = vec![];
         for m in &candidates {
-            if m.name.to_lowercase() == query
+            let name = m.name.to_lowercase();
+            if name == query
                 || query
                     .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != ':')
-                    .any(|word| word == m.name)
+                    .any(|word| word == name)
             {
                 hits.push(Hit {
                     score: 10000,
