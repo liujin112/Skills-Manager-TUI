@@ -1173,3 +1173,22 @@ fn failed_configure_keeps_the_settings_of_a_configured_root() {
     assert_eq!(sync_settings(&one.root), enabled);
     assert_eq!(git(&["show", "main:file"], Some(&repo)).unwrap(), "second");
 }
+
+#[test]
+fn sync_snapshots_accept_colons_and_ignore_status_branch() {
+    let tmp = DownloadDir::new("root-colon").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let root = ws(&tmp.path().join("a:b"));
+    configure(&root, &repo);
+    write(&root, "file", "one");
+    run(&root).unwrap();
+    git(&["config", "status.branch", "true"], Some(&root.root)).unwrap();
+    assert!(sync::status(&root, false).unwrap().changes.is_empty());
+    let lock = root.root.join(".git/skills-sync.lock");
+    fs::write(&lock, "").unwrap();
+    let guard = sync::MutationGuard::acquire(&root, "first").unwrap();
+    assert!(sync::MutationGuard::acquire(&root, "second").is_err());
+    drop(guard);
+    assert!(!lock.exists());
+}
