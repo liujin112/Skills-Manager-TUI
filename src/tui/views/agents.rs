@@ -18,7 +18,7 @@ use crate::tui::components::{
 };
 use crate::tui::modal::Modal;
 use crate::tui::settings::LayoutScope;
-use crate::tui::widgets::{blit_clipped, fit, render_vertical_scrollbar, spinner_frame, width};
+use crate::tui::widgets::{blit_clipped, fit, render_scroll_offset, spinner_frame, width};
 use anyhow::Context;
 use crossterm::event::KeyModifiers;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -731,6 +731,8 @@ impl AgentsView {
     }
 
     fn refresh_current(&mut self, ctx: &Ctx) {
+        self.preset_rects.clear();
+        self.tag_rects.clear();
         // A scope pinned to an agent that is gone from the config, or never set,
         // falls back to the first one there is.
         if ctx.ws.config.agent(&self.scope).is_none() {
@@ -1787,7 +1789,7 @@ impl AgentsView {
         if self.entries.total_height() > vis && !inner.is_empty() {
             let track = Rect::new(inner.right().saturating_sub(1), inner.y, 1, inner.height);
             self.entries_track = track;
-            render_vertical_scrollbar(
+            render_scroll_offset(
                 f,
                 track,
                 self.entries.total_height(),

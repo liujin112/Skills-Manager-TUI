@@ -76,7 +76,12 @@ impl AgentsView {
             .iter()
             .map(|spans| spans.iter().map(Span::width).sum::<usize>() + 1)
             .collect();
-        let visible = pill_window(&widths, selected, &mut self.preset_offset, budget);
+        let visible = pill_window(
+            &widths,
+            selected,
+            &mut self.preset_offset,
+            budget.saturating_add(1),
+        );
         let mut spans = vec![Span::styled(
             if visible.start > 0 { "‹" } else { " " },
             ctx.settings.theme.dim(),
@@ -94,11 +99,11 @@ impl AgentsView {
                 GroupIndex::Preset(i) => query
                     .presets
                     .iter()
-                    .any(|n| n.eq_ignore_ascii_case(&self.presets[i].0.name)),
+                    .any(|n| n == &self.presets[i].0.name.to_lowercase()),
                 GroupIndex::Tag(i) => query
                     .tags
                     .iter()
-                    .any(|n| n.eq_ignore_ascii_case(&self.tags[i].name)),
+                    .any(|n| n == &self.tags[i].name.to_lowercase()),
             };
             let mut badge = rendered[index].clone();
             if active {
@@ -108,10 +113,7 @@ impl AgentsView {
                 );
             }
             if self.focus() == Focus::Filters && index == self.filter_cursor {
-                emphasize_body(
-                    &mut badge,
-                    ratatui::style::Modifier::BOLD | ratatui::style::Modifier::UNDERLINED,
-                );
+                emphasize_body(&mut badge, ratatui::style::Modifier::ITALIC);
             }
             spans.extend(badge);
 
