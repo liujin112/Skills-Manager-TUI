@@ -99,6 +99,7 @@ pub enum Modal {
         title: String,
         lines: Vec<String>,
         write: Option<MetaFn>,
+        scroll: u16,
         background: Option<Vec<String>>,
         scope: MutationScope,
         /// Set when this confirmation is a history step.
@@ -155,6 +156,8 @@ impl Modal {
                     ..
                 }
                 | Self::Resolve { .. }
+                | Self::Repository(_)
+                | Self::HealthRepair(_)
         )
     }
 
@@ -286,6 +289,7 @@ impl Modal {
             title,
             lines,
             write: Some(write),
+            scroll: 0,
             background: None,
             scope: MutationScope::Library,
             then: None,
@@ -793,6 +797,10 @@ impl Modal {
 
     pub fn refresh(&mut self, ctx: &Ctx) {
         match self {
+            Self::Message {
+                return_to: Some(modal),
+                ..
+            } => modal.refresh(ctx),
             Self::Repository(picker) => picker.refresh(ctx),
             Self::PresetSkills(picker) => picker.refresh(ctx),
             _ => {}
@@ -1117,6 +1125,7 @@ impl Modal {
             },
             Modal::ConfirmWrite {
                 write,
+                scroll,
                 then,
                 after,
                 btn,
@@ -1125,6 +1134,14 @@ impl Modal {
                 title,
                 ..
             } => match k.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = scroll.saturating_add(1);
+                    vec![]
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                    vec![]
+                }
                 KeyCode::Char('y') => write
                     .take()
                     .map(|w| {
@@ -1411,6 +1428,7 @@ impl Modal {
             }
             Modal::ConfirmWrite {
                 write,
+                scroll,
                 then,
                 after,
                 background,
@@ -1420,6 +1438,10 @@ impl Modal {
                 rect,
                 ..
             } => {
+                if let Some(d) = wheel {
+                    *scroll = scroll.saturating_add_signed(d as i16);
+                    return vec![];
+                }
                 if click {
                     if btn_rects.first().is_some_and(|r| r.contains(at)) {
                         return write
@@ -1559,7 +1581,14 @@ impl Modal {
                     .lines()
                     .filter(|l| {
                         ctx.settings.tags_enabled
-                            || (!l.to_lowercase().contains("tag") && !l.starts_with("  t "))
+                            || ![
+                                "  Tag composition",
+                                "  Enter / click     toggle or create a tag",
+                                "  Tab               complete an existing tag",
+                                "  Backspace         empty tag input",
+                            ]
+                            .iter()
+                            .any(|prefix| l.starts_with(prefix))
                     })
                     .map(|l| help_line(l, th))
                     .collect();
@@ -1702,6 +1731,8 @@ impl Modal {
                     ..inner
                 };
                 let ls: Vec<Line> = lines.iter().map(|l| action_line(l, th)).collect();
+                *scroll = (*scroll)
+                    .min((lines.len().min(u16::MAX as usize) as u16).saturating_sub(body.height));
                 f.render_widget(Paragraph::new(ls).scroll((*scroll, 0)), body);
                 let n_changes = lines.iter().filter(|l| !l.starts_with("skip")).count();
                 let label = format!("{apply_label} ({n_changes})");
@@ -1728,6 +1759,7 @@ impl Modal {
                 btn,
                 btn_rects,
                 rect,
+                scroll,
                 ..
             } => {
                 btn_rects.clear();
@@ -1750,8 +1782,18 @@ impl Modal {
                     popup_too_small(f, size, th);
                     return;
                 }
+                let max = height
+                    .saturating_sub(4)
+                    .saturating_sub(inner.height.saturating_sub(2));
+                *scroll = (*scroll).min(max);
+                if max > 0 {
+                    f.render_widget(
+                        Paragraph::new(format!("↑↓ {}/{}", *scroll + 1, max + 1)).style(th.dim()),
+                        Rect::new(inner.x, inner.bottom() - 2, inner.width, 1),
+                    );
+                }
                 f.render_widget(
-                    body,
+                    body.scroll((*scroll, 0)),
                     Rect {
                         height: inner.height.saturating_sub(2),
                         ..inner
@@ -2324,7 +2366,7 @@ fn action_line<'a>(l: &'a str, th: &super::theme::Theme) -> Line<'a> {
 }
 
 fn repair_result_line<'a>(line: &'a str, th: &super::theme::Theme) -> Line<'a> {
-    if line.contains(" repaired · ") && line.contains(" unchanged · ") && line.ends_with(" failed")
+    if line.contains(" repaired · ") && line.contains(" skipped · ") && line.ends_with(" failed")
     {
         let mut spans = Vec::new();
         for (index, part) in line.split(" · ").enumerate() {
@@ -2419,9 +2461,9 @@ fn repair_result_line<'a>(line: &'a str, th: &super::theme::Theme) -> Line<'a> {
 
 fn help_line<'a>(l: &'a str, th: &super::theme::Theme) -> Line<'a> {
     if l.starts_with("  ") || l.is_empty() {
-        match l.find("  ").filter(|_| l.len() > 18) {
-            Some(_) => {
-                let (k, d) = l.split_at(18.min(l.len()));
+        match l.trim_start().find("  ") {
+            Some(end) => {
+                let (k, d) = l.split_at(l.len() - l.trim_start().len() + end);
                 Line::from(vec![Span::styled(k, th.key_hint()), Span::raw(d)])
             }
             None => Line::from(l),
@@ -2515,7 +2557,7 @@ Tags / Presets
 Staged selection dialogs
   Enter / Space     toggle the current list item; activate the focused button
   Tab / Shift-Tab   list → Apply → Cancel; reverse with Shift
-  Down at last item focus Apply; Up from buttons returns to the list
+  Down at last item  focus Apply; Up from buttons returns to the list
   Left / Right      switch Apply / Cancel when a button has focus
   o                 preview a skill in the member selector
   Esc / q           cancel without applying; search input and preview return first
@@ -3267,7 +3309,7 @@ mod picker_tests {
             assert!(!text.contains("page · Esc close"));
         }
         let mut narrow = Modal::repair_results(vec![
-            "1 repaired · 0 unchanged · 0 failed".into(),
+            "1 repaired · 0 skipped · 0 failed".into(),
             format!(
                 "REPAIRED  shared/{} → Library/repos/example/{}",
                 "long-skill-name-".repeat(4),
@@ -3447,7 +3489,15 @@ mod picker_tests {
         assert_eq!(failed.spans[0].style.fg, Some(theme.err));
         assert_eq!(failed.spans.last().unwrap().style.fg, Some(theme.err));
 
-        let summary = repair_result_line("76 repaired · 2 unchanged · 1 failed", &theme);
+        let lines = skills::ops::repair::RepairResult {
+            applied: true,
+            repaired: 76,
+            skipped: 2,
+            failed: 1,
+            ..Default::default()
+        }
+        .lines();
+        let summary = repair_result_line(&lines[0], &theme);
         assert_eq!(summary.spans[0].style.fg, Some(theme.ok));
         assert_eq!(
             summary.spans[2].style,
@@ -3456,7 +3506,7 @@ mod picker_tests {
                 .add_modifier(ratatui::style::Modifier::BOLD)
         );
         assert_eq!(summary.spans[4].style.fg, Some(theme.err));
-        let clean = repair_result_line("76 repaired · 0 unchanged · 0 failed", &theme);
+        let clean = repair_result_line("76 repaired · 0 skipped · 0 failed", &theme);
         assert_eq!(
             clean.spans[2].style,
             theme

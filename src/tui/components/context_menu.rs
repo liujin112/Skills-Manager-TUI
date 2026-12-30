@@ -298,6 +298,7 @@ impl ContextMenu {
         if rows > 0 && selected_line >= self.offset + rows {
             self.offset = selected_line + 1 - rows;
         }
+        self.offset = self.offset.min(lines.len().saturating_sub(rows));
         for (line, index) in lines.iter().enumerate().skip(self.offset).take(rows) {
             let rect = Rect::new(
                 inner.x,
