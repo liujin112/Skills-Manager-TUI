@@ -670,7 +670,7 @@ mod tests {
             terminal
                 .draw(|f| picker.draw(f, Rect::new(0, 0, 10, 4), &ctx))
                 .unwrap();
-            assert!(picker.buttons.iter().all(|rect|rect.is_empty()));
+            assert!(picker.buttons.iter().all(|rect| rect.is_empty()));
             assert!(picker.page().list.rows.is_empty());
             let mut press = |key| {
                 let actions = picker.key(KeyEvent::from(key), &ctx);

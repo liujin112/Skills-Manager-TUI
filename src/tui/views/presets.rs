@@ -259,14 +259,7 @@ impl PresetsView {
 
     /// Match the Tags sidebar while keeping package membership counts.
     fn preset_card(&self, p: &Preset, ctx: &Ctx, inner_w: usize) -> Vec<Line<'static>> {
-        group::sidebar_card(
-            &p.name,
-            p.members().len(),
-            p.description.as_deref(),
-            group::preset_fill(p, ctx),
-            inner_w,
-            ctx,
-        )
+        group::preset_card(p, ctx, inner_w, None)
     }
 
     fn draw_presets(&mut self, f: &mut Frame, area: Rect, ctx: &Ctx) {
