@@ -1423,3 +1423,41 @@ fn local_tags_do_not_create_metadata_and_notes_are_rejected() {
     assert!(rec.baseline_hash.is_none());
     assert!(rec.current_hash.is_none());
 }
+
+#[test]
+fn relink_preserves_git_even_if_created_after_planning() {
+    let f = Fixture::new("relink-git");
+    f.add_skill("example", "keys");
+    let path = f.agent_a.join("example");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::copy(f.root.join("example/SKILL.md"), path.join("SKILL.md")).unwrap();
+    let ws = f.ws();
+    let plan = deploy::plan_relink(&ws, &ws.scan().unwrap(), "a", &[]).unwrap();
+    assert!(matches!(plan[0], Action::Relink { .. }));
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "unpushed",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(deploy::apply(&plan).is_err());
+    let retry = deploy::plan_relink(&ws, &ws.scan().unwrap(), "a", &[]).unwrap();
+    assert!(matches!(&retry[0],Action::Skip{reason,..} if reason.contains(".git")));
+    assert!(path.join(".git/HEAD").is_file());
+}

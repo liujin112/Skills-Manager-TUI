@@ -172,6 +172,10 @@ pub fn install(ws: &Workspace, r: &InstallRef, name: Option<&str>) -> Result<Str
 /// Adopt an existing directory. Inside the root: just create metadata. Elsewhere:
 /// move it into the root (leaving a symlink behind when it lived in an agent dir).
 pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> {
+    anyhow::ensure!(
+        !crate::util::is_symlink(path),
+        "cannot adopt a symbolic link; use agents adopt-link"
+    );
     let path = std::fs::canonicalize(path).with_context(|| format!("{}", path.display()))?;
     SkillDoc::load(&path).with_context(|| format!("{} is not a skill", path.display()))?;
     let key = name.map(|s| s.to_string()).unwrap_or_else(|| {
@@ -203,6 +207,11 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
             .map(|d| Some(d.as_path()) == path.parent())
             .unwrap_or(false)
     });
+    anyhow::ensure!(
+        !crate::util::contains_git(&path)?,
+        "{} contains .git; install a copy instead to preserve local history",
+        path.display()
+    );
     // Move via staging copy so a cross-filesystem move still ends with an atomic rename into the root.
     let staged = fresh_staging(&ws.root, "adopt")?;
     copy_dir(&path, &staged)?;

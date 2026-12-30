@@ -76,7 +76,7 @@ description: Fill, merge, and split PDF files. Use when a task reads or edits a 
 
 Invalid reasons: `missing SKILL.md`, `cannot read SKILL.md: ...`, `no YAML frontmatter`, `unterminated YAML frontmatter`, ``frontmatter has no `name` ``, and `invalid skill name: use 1–64 lowercase letters, digits and single hyphens`.
 
-The content hash behind `modified` covers file paths, file contents, and symlink targets. It ignores timestamps, permissions, `.git`, `__pycache__`, `.DS_Store`, and `*.pyc`.
+The content hash behind `modified` covers file paths, file contents, and symlink targets. It ignores timestamps, permissions, `.git`, `__pycache__`, `.DS_Store`, and `*.pyc`. Version 1 encodes a symlink like a file containing `->` followed by its target. A matching hash alone cannot prove that two entries have the same type. Keep clones in place and install a copy. Adopt and relink refuse to delete directories containing `.git`.
 
 ## Editing by hand
 

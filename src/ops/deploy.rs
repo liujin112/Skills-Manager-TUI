@@ -413,6 +413,16 @@ pub fn plan_relink(
     let (entries, mut actions) = entries_of(report, &agent, skills);
     for (name, state) in entries {
         match state {
+            EntryState::Shadow { same_content: true }
+                if crate::util::contains_git(&dir.join(name))? =>
+            {
+                actions.push(Action::Skip {
+                    agent: agent.clone(),
+                    skill: name.into(),
+                    reason: "copy contains .git; move the repository to safety before relinking"
+                        .into(),
+                })
+            }
             EntryState::Shadow { same_content: true } => actions.push(Action::Relink {
                 agent: agent.clone(),
                 skill: snap
@@ -665,6 +675,11 @@ pub fn apply(actions: &[Action]) -> Result<usize> {
                         path.display()
                     );
                 }
+                anyhow::ensure!(
+                    !crate::util::contains_git(path)?,
+                    "{} contains .git; refusing to delete it",
+                    path.display()
+                );
                 std::fs::remove_dir_all(path)
                     .with_context(|| format!("removing {}", path.display()))?;
                 std::os::unix::fs::symlink(target, path).with_context(|| {

@@ -65,6 +65,17 @@ pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Is `path` a symlink (without following it)?
+/// Ignored Git data can contain the only copy of local commits, including
+/// in a nested repository or a worktree with a .git file.
+pub(crate) fn contains_git(path: &Path) -> anyhow::Result<bool> {
+    for entry in walkdir::WalkDir::new(path).follow_links(false) {
+        if entry?.file_name() == ".git" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .map(|m| m.file_type().is_symlink())
