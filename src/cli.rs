@@ -140,7 +140,7 @@ pub enum Command {
     Undeploy(DeployArgs),
     /// Synchronize the entire root with its Git remote
     #[command(
-        long_about = "Synchronize the root as a Git working tree. Configure URL [--branch main] explicitly enables automatic backup after Library changes. Startup, read-only commands, previews, and Agent-only deployment changes do not sync. Skills, metadata, notes, presets and configuration are shared, including machine-specific paths; deletions propagate. Runtime files stay local and normal Git ignore rules apply. Sync saves local changes, merges remote updates, then pushes without force. Conflicts stop synchronization and retain the local backup commit. Use an empty remote or clone an existing root repository first. Legacy per-skill backup repositories are not automatically converted."
+        long_about = "Synchronize the root as a Git working tree. Configure URL [--branch main] runs a first sync, then turns on automatic backup after Library changes; if it fails, the backup settings stay as they were. The remote must be empty or already have the branch. To add a machine, run configure in a new, empty root: it pulls the Library from the remote. The CLI does not sync at startup or after read-only commands, previews, and Agent-only deployment changes. While automatic backup is on, an open TUI also syncs when it finds remote updates or uncommitted root changes. Skills, metadata, notes, presets and configuration are shared, including machine-specific paths; deletions propagate. Runtime files stay local and normal Git ignore rules apply. Sync saves local changes, merges remote updates, then pushes without force. Conflicts stop synchronization and retain the local backup commit. Legacy per-skill backup repositories are not automatically converted."
     )]
     Sync {
         #[arg(long, global = true)]
@@ -381,7 +381,7 @@ pub struct UpdateArgs {
     pub skill: Option<String>,
     #[arg(long, conflicts_with = "skill")]
     pub all: bool,
-    /// Which side wins for a locally modified skill: local | upstream
+    /// Which copy to keep when an update would replace local content: local | upstream
     #[arg(long)]
     pub take: Option<Take>,
     /// Removed: updates now require one choice for the whole skill
@@ -941,8 +941,8 @@ fn cmd_sync(ctx: &Ctx, command: SyncCommand, dry_run: bool) -> Result<()> {
     );
     match command {
         SyncCommand::Configure { url, branch } => {
-            sync::configure(&ctx.ws, &url, &branch)?;
-            let report = sync::run(&ctx.ws, Mode::Sync, false, &mut |s| eprintln!("{s}"))?;
+            let report =
+                sync::configure_and_sync(&ctx.ws, &url, &branch, &mut |s| eprintln!("{s}"))?;
             ctx.out(&report, || println!("Root auto-sync enabled: {report:?}"))
         }
         SyncCommand::Disable => {
@@ -1476,14 +1476,16 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
                 vec![]
             };
             if a.list || paths.is_empty() {
-                return ctx.out(&serde_json::json!({"repository": fetched.repository, "choices": fetched.choices, "invalid": fetched.invalid, "installed": []}), || {
-                    println!("{} — select paths with --select PATH or --all", fetched.repository.display_name());
-                    for path in &fetched.choices {
-                        let display = if path.is_empty() { "." } else { path };
-                        if let Some(error) = fetched.invalid.get(path) { println!("{display} [invalid: {error}]"); }
-                        else { println!("{display}"); }
-                    }
-                });
+                return print_listing(
+                    ctx,
+                    Some(&fetched.repository),
+                    &format!(
+                        "{} — select paths with --select PATH or --all",
+                        fetched.repository.display_name()
+                    ),
+                    &fetched.choices,
+                    &fetched.invalid,
+                );
             }
             let mut names = BTreeMap::new();
             for pair in &a.local_names {
@@ -1537,6 +1539,27 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
         a.source_name.is_none(),
         "--source-name applies to Git repositories and URL packages, not local skills"
     );
+    if a.list
+        && let install::InstallRef::Local(path) = &r
+    {
+        let shown = path.display();
+        anyhow::ensure!(path.is_dir(), "{shown} is not a directory");
+        let (choices, invalid) = skills::repository::find_skills(path, None, &mut |_| {})?;
+        anyhow::ensure!(
+            !choices.is_empty(),
+            "no SKILL.md found in {shown}; dot-directories and symlinks are not searched"
+        );
+        // A local install takes one skill directory; --select and --all do not apply.
+        let mut valid = choices.iter().filter(|p| !invalid.contains_key(*p));
+        let hint = match (valid.next(), valid.next()) {
+            (None, _) => "no valid skill to install".to_string(),
+            (Some(only), None) if only.is_empty() => {
+                format!("install it with: skills install {shown}")
+            }
+            _ => format!("install one by passing its directory: skills install {shown}/SKILL"),
+        };
+        return print_listing(ctx, None, &format!("{shown} — {hint}"), &choices, &invalid);
+    }
     let key = install::install(&ctx.ws, &r, a.name.as_deref())?;
     let deployment = if a.deploy_to.is_empty() {
         None
@@ -1551,6 +1574,29 @@ fn cmd_install(ctx: &Ctx, a: InstallArgs) -> Result<()> {
         || {
             println!("installed {key}");
             if let Some(report) = &deployment { print_deployment(report); }
+        },
+    )
+}
+
+fn print_listing(
+    ctx: &Ctx,
+    repository: Option<&skills::repository::Repository>,
+    heading: &str,
+    choices: &[String],
+    invalid: &BTreeMap<String, String>,
+) -> Result<()> {
+    ctx.out(
+        &serde_json::json!({"repository": repository, "choices": choices, "invalid": invalid, "installed": []}),
+        || {
+            println!("{heading}");
+            for path in choices {
+                let display = if path.is_empty() { "." } else { path };
+                if let Some(error) = invalid.get(path) {
+                    println!("{display} [invalid: {error}]");
+                } else {
+                    println!("{display}");
+                }
+            }
         },
     )
 }
@@ -1745,7 +1791,7 @@ fn cmd_update(ctx: &Ctx, a: UpdateArgs) -> Result<()> {
                     .map(skills::meta::short_rev)
                     .unwrap_or("-")
             );
-            if result == "needs-resolution" || (result == "dry-run" && e["status"] == "modified") {
+            if result == "needs-resolution" || result == "dry-run" {
                 if let Some(files) = e["files"].as_object() {
                     for (f, c) in files {
                         if c != "unchanged" {

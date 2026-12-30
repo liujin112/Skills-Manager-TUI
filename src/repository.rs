@@ -401,6 +401,51 @@ pub fn alias_of(key: &str) -> Option<&str> {
     key.strip_prefix("repos/")?.split('/').next()
 }
 
+/// Find every directory with a `SKILL.md` in `root`, at any depth. Returns their
+/// sorted relative paths, `root` itself being the empty path, and the error of
+/// each document that cannot be installed. Dot-directories are skipped and
+/// symlinks are not followed.
+pub fn find_skills(
+    root: &Path,
+    subpath: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(Vec<String>, BTreeMap<String, String>)> {
+    let mut choices = Vec::new();
+    let mut invalid = BTreeMap::new();
+    for entry in walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+    {
+        let entry = entry?;
+        if entry.file_type().is_file() && entry.file_name() == "SKILL.md" {
+            let rel = entry
+                .path()
+                .parent()
+                .unwrap()
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .to_string();
+            if subpath
+                .as_ref()
+                .is_none_or(|s| rel == *s || rel.starts_with(&format!("{s}/")))
+            {
+                progress(&format!(
+                    "Scan: found {} — {} skills",
+                    if rel.is_empty() { "." } else { &rel },
+                    choices.len() + 1
+                ));
+                if let Err(error) = SkillDoc::load(entry.path().parent().unwrap()) {
+                    invalid.insert(rel.clone(), format!("{error:#}"));
+                }
+                choices.push(rel);
+            }
+        }
+    }
+    choices.sort();
+    Ok((choices, invalid))
+}
+
 /// Read-only comparison between one fetched source tree and installed skills.
 #[derive(Debug, Clone)]
 pub struct RepositoryInventory {
@@ -663,43 +708,7 @@ impl FetchedRepository {
             let revision = acquired.revision;
             let branch = acquired.branch.unwrap_or_default();
             progress("Scan: looking for SKILL.md files…");
-            let mut choices = Vec::new();
-            let mut invalid = std::collections::BTreeMap::new();
-            for entry in walkdir::WalkDir::new(&workdir)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.')
-                })
-            {
-                let entry = entry?;
-                if entry.file_type().is_file() && entry.file_name() == "SKILL.md" {
-                    let rel = entry
-                        .path()
-                        .parent()
-                        .unwrap()
-                        .strip_prefix(&workdir)?
-                        .to_string_lossy()
-                        .to_string();
-                    if subpath
-                        .as_ref()
-                        .is_none_or(|s| rel == *s || rel.starts_with(&format!("{s}/")))
-                    {
-                        progress(&format!(
-                            "Scan: found {} — {} skills",
-                            if rel.is_empty() { "." } else { &rel },
-                            choices.len() + 1
-                        ));
-                        if let Err(error) =
-                            crate::skill::SkillDoc::load(entry.path().parent().unwrap())
-                        {
-                            invalid.insert(rel.clone(), format!("{error:#}"));
-                        }
-                        choices.push(rel);
-                    }
-                }
-            }
-            choices.sort();
+            let (choices, invalid) = find_skills(&workdir, subpath, progress)?;
             if choices.is_empty() {
                 bail!("no SKILL.md found at the requested repository path")
             }

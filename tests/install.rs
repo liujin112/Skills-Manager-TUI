@@ -3,13 +3,15 @@
 mod common;
 
 use skills::Workspace;
-use skills::config::Config;
+use skills::config::{AgentConfig, Config};
 use skills::hash::hash_directory;
 use skills::meta::Source;
 use skills::ops::install::{self, NotOneSkill};
 use skills::ops::update::{self, Take};
 use skills::reconcile::SkillStatus;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 /// A skills root with no agents: nothing here deploys, so agent directories
 /// would only add noise to what install and update actually do.
@@ -50,6 +52,45 @@ impl Fixture {
             .map(|mut d| d.next().is_some())
             .unwrap_or(false)
     }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        std::process::Command::new(env!("CARGO_BIN_EXE_skills"))
+            .arg("--root")
+            .arg(&self.root)
+            .args(args)
+            .current_dir(&self.base)
+            .output()
+            .unwrap()
+    }
+
+    /// Run a listing that must succeed and leave every file in the root as it was.
+    fn list(&self, args: &[&str]) -> String {
+        self.ws(); // The first open stamps the layout version.
+        let before = tree(&self.root);
+        let out = self.cli(args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        assert_eq!(tree(&self.root), before, "{args:?} changed the Library");
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+/// Every path below `dir`, hidden ones included, with file contents.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<String>> {
+    walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let content = entry
+                .file_type()
+                .is_file()
+                .then(|| std::fs::read_to_string(entry.path()).unwrap());
+            (entry.into_path(), content)
+        })
+        .collect()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 impl Drop for Fixture {
@@ -398,6 +439,129 @@ fn install_from_local_directory_copies() {
     assert!(rec.source.is_none());
     assert_eq!(rec.baseline_hash.as_deref(), None);
     assert!(f.staging_empty(), "staging cleaned");
+}
+
+/// `--list` on a skill directory names it and installs nothing, whatever
+/// install options come with it.
+#[test]
+fn listing_a_local_skill_does_not_install_it() {
+    let f = Fixture::new("list-one");
+    let agent = f.base.join("agent");
+    let mut cfg = Config::load(&f.root).unwrap();
+    cfg.agents.push(AgentConfig {
+        key: "sample".into(),
+        name: "Sample".into(),
+        skills_dir: agent.display().to_string(),
+    });
+    cfg.save(&f.root).unwrap();
+    write(&f.base.join("handy/SKILL.md"), &skill_md("handy", "local"));
+    let src = f.base.join("handy").canonicalize().unwrap();
+
+    let text = f.list(&["install", "./handy", "--list"]);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines[0].ends_with(&format!("skills install {}", src.display())),
+        "the only skill is installed by passing the same path: {text}"
+    );
+    assert_eq!(lines[1], ".");
+
+    f.list(&[
+        "install", "./handy", "--list", "--name", "other", "--deploy", "sample",
+    ]);
+    assert!(!agent.exists(), "nothing is deployed");
+
+    let out = f.cli(&["install", "./handy"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(f.root.join("handy/SKILL.md").is_file());
+}
+
+/// A directory of skills is searched the way a fetched repository is.
+#[test]
+fn listing_a_local_directory_shows_every_skill_below_it() {
+    let f = Fixture::new("list-many");
+    let src = f.base.join("workshop");
+    write(&src.join("writer/SKILL.md"), &skill_md("writer", "w"));
+    write(
+        &src.join("a/b/c/d/e/deep/SKILL.md"),
+        &skill_md("deep", "nested"),
+    );
+    write(&src.join("broken/SKILL.md"), "no frontmatter here\n");
+    write(&src.join(".hidden/SKILL.md"), &skill_md("hidden", "h"));
+    std::os::unix::fs::symlink("writer", src.join("linked")).unwrap();
+    let src = src.canonicalize().unwrap();
+
+    let text = f.list(&["install", "./workshop", "--list"]);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "a/b/c/d/e/deep",
+            "broken [invalid: no YAML frontmatter]",
+            "writer"
+        ]
+    );
+    assert!(
+        lines[0].ends_with(&format!("skills install {}/SKILL", src.display())),
+        "{text}"
+    );
+    assert!(
+        !text.contains("--select") && !text.contains("--all"),
+        "neither option applies to a local path: {text}"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&f.list(&["--json", "install", "./workshop", "--list"])).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "repository": null,
+            "choices": ["a/b/c/d/e/deep", "broken", "writer"],
+            "invalid": {"broken": "no YAML frontmatter"},
+            "installed": [],
+        })
+    );
+
+    // The directory itself counts, under the same empty path a repository root has.
+    write(&src.join("SKILL.md"), &skill_md("workshop", "outer"));
+    let json: serde_json::Value =
+        serde_json::from_str(&f.list(&["--json", "install", "./workshop", "--list"])).unwrap();
+    assert_eq!(
+        json["choices"],
+        serde_json::json!(["", "a/b/c/d/e/deep", "broken", "writer"])
+    );
+}
+
+/// A listing with nothing valid in it must not tell the user to install it.
+#[test]
+fn listing_an_invalid_local_skill_suggests_no_install() {
+    let f = Fixture::new("list-invalid");
+    write(&f.base.join("broken/SKILL.md"), "no frontmatter here\n");
+    let text = f.list(&["install", "./broken", "--list"]);
+    assert!(
+        text.ends_with("\n. [invalid: no YAML frontmatter]\n"),
+        "{text}"
+    );
+    assert!(!text.contains("skills install"), "{text}");
+}
+
+#[test]
+fn listing_a_local_path_without_skills_fails() {
+    let f = Fixture::new("list-none");
+    std::fs::create_dir_all(f.base.join("empty")).unwrap();
+    write(&f.base.join("handy/SKILL.md"), &skill_md("handy", "local"));
+    f.ws(); // The first open stamps the layout version.
+    let before = tree(&f.root);
+    for (path, reason) in [
+        ("./empty", "no SKILL.md found"),
+        ("./handy/SKILL.md", "is not a directory"),
+    ] {
+        let out = f.cli(&["install", path, "--list"]);
+        assert!(!out.status.success(), "{path}");
+        assert!(out.stdout.is_empty(), "{path}");
+        assert!(stderr(&out).contains(reason), "{path}: {}", stderr(&out));
+    }
+    assert_eq!(tree(&f.root), before);
 }
 
 /// Downloading and preparing are independent of the destination filesystem;

@@ -1,5 +1,8 @@
 //! Root-wide Git backup. Configuration is local to `.git/config`.
-use crate::{Workspace, ops::git};
+use crate::{
+    Workspace,
+    ops::{git, git_with_options},
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Serialize;
 use std::fmt;
@@ -396,16 +399,13 @@ fn compare_remote(ws: &Workspace, settings: &Settings) -> Result<(usize, usize)>
         rebuild_cache(&cache)?;
     }
     let remote_ref = format!("refs/heads/{branch}");
-    let found = git(&["ls-remote", "--heads", remote, &remote_ref], None)?;
-    if found.trim().is_empty() {
-        ensure!(
-            git(&["ls-remote", remote], None)?.trim().is_empty(),
-            "configured branch is missing from a nonempty remote"
-        );
+    let found = remote_has_branch(&[], None, remote, branch)?;
+    if !found {
+        ensure_remote_empty(&[], None, remote)?;
     }
     for attempt in 0..2 {
-        match update_status_cache(ws, &cache, remote, &remote_ref, !found.trim().is_empty())
-            .and_then(|local| compare_cache(&cache, local, !found.trim().is_empty()))
+        match update_status_cache(ws, &cache, remote, &remote_ref, found)
+            .and_then(|local| compare_cache(&cache, local, found))
         {
             Ok(counts) => return Ok(counts),
             Err(_) if attempt == 0 && !cache_healthy(&cache, true) => {
@@ -583,11 +583,70 @@ fn parse_counts(text: &str) -> Result<(usize, usize)> {
 }
 /// Explicit opt-in: never infer a destination from old per-skill bindings.
 pub fn configure(ws: &Workspace, url: &str, branch: &str) -> Result<()> {
+    check_destination(url, branch)?;
+    let _lock = lock_for_configure(ws, url, branch)?;
+    set_destination(ws, url, branch)?;
+    turn_on_automatic(ws)
+}
+
+/// Configure root backup and run the first sync. A failure leaves the origin,
+/// branch and automatic sync as they were; a backup commit remains.
+pub fn configure_and_sync(
+    ws: &Workspace,
+    url: &str,
+    branch: &str,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Report> {
+    check_destination(url, branch)?;
+    if ws.root.join(".git").exists() {
+        repository(&ws.root)?;
+        ensure_configurable(ws, url, branch)?;
+    }
+    // Ask the remote before creating a repository, so that a wrong URL or
+    // branch changes nothing. Naming the future Git directory and origin makes
+    // relative URLs, and `includeIf` settings for either, work as in the sync.
+    let origin = format!("remote.origin.url={url}");
+    let options = ["--git-dir=.git", "-c", &origin];
+    if !remote_has_branch(&options, Some(&ws.root), "origin", branch)? {
+        ensure_remote_empty(&options, Some(&ws.root), "origin")?;
+    }
+
+    // One lock covers the change, the sync and the restore, so no other
+    // operation can act on settings that are about to be taken back.
+    let _lock = lock_for_configure(ws, url, branch)?;
+    let had_origin = config(&ws.root, "remote.origin.url").is_some();
+    let previous_branch = config(&ws.root, "skills.sync-branch");
+    let result = set_destination(ws, url, branch)
+        .and_then(|()| run_checked(ws, Mode::Sync, false, None, true, false, progress))
+        .and_then(|report| {
+            // Last, so that an interrupted first sync does not leave it on.
+            turn_on_automatic(ws)?;
+            Ok(report)
+        });
+    let error = match result {
+        Ok(report) => return Ok(report),
+        Err(error) => error,
+    };
+    if let Err(restore) = restore_destination(ws, had_origin, previous_branch.as_deref()) {
+        crate::warnings::push(format!(
+            "could not restore the previous backup settings: {restore:#}"
+        ));
+        return Err(error.context("configure failed"));
+    }
+    Err(error.context("configure failed; backup settings are unchanged"))
+}
+
+fn check_destination(url: &str, branch: &str) -> Result<()> {
     ensure!(
         !url.is_empty() && !url.starts_with('-'),
         "invalid remote URL"
     );
     git(&["check-ref-format", &format!("refs/heads/{branch}")], None)?;
+    Ok(())
+}
+
+/// Creates the root's repository if needed, but writes no backup settings.
+fn lock_for_configure(ws: &Workspace, url: &str, branch: &str) -> Result<MutationGuard> {
     if !ws.root.join(".git").exists() {
         std::fs::create_dir_all(&ws.root)?;
         git(
@@ -596,14 +655,24 @@ pub fn configure(ws: &Workspace, url: &str, branch: &str) -> Result<()> {
         )?;
     }
     repository(&ws.root)?;
-    let _lock = MutationGuard::acquire(ws, "configure root sync")?;
+    let lock = MutationGuard::acquire(ws, "configure root sync")?;
+    ensure_configurable(ws, url, branch)?;
+    Ok(lock)
+}
+
+fn ensure_configurable(ws: &Workspace, url: &str, branch: &str) -> Result<()> {
     ensure_ready(ws, branch)?;
     if let Some(existing) = config(&ws.root, "remote.origin.url") {
         ensure!(
             existing == url,
-            "origin already points to another URL; change it explicitly with Git first"
+            "origin already points to another URL; to change it, run `git remote set-url origin URL` in the Library"
         );
-    } else {
+    }
+    Ok(())
+}
+
+fn set_destination(ws: &Workspace, url: &str, branch: &str) -> Result<()> {
+    if config(&ws.root, "remote.origin.url").is_none() {
         git(&["remote", "add", "origin", url], Some(&ws.root))?;
     }
     install_excludes(ws)?;
@@ -611,6 +680,27 @@ pub fn configure(ws: &Workspace, url: &str, branch: &str) -> Result<()> {
         &["config", "--local", "skills.sync-branch", branch],
         Some(&ws.root),
     )?;
+    Ok(())
+}
+
+/// Undo `set_destination`, which may have stopped partway. It never changes an
+/// existing origin, so only an added one needs removing.
+fn restore_destination(ws: &Workspace, had_origin: bool, branch: Option<&str>) -> Result<()> {
+    if !had_origin && config(&ws.root, "remote.origin.url").is_some() {
+        git(&["remote", "remove", "origin"], Some(&ws.root))?;
+    }
+    const BRANCH: &str = "skills.sync-branch";
+    if config(&ws.root, BRANCH).as_deref() != branch {
+        let args = match branch {
+            Some(branch) => ["config", "--local", BRANCH, branch],
+            None => ["config", "--local", "--unset", BRANCH],
+        };
+        git(&args, Some(&ws.root))?;
+    }
+    Ok(())
+}
+
+fn turn_on_automatic(ws: &Workspace) -> Result<()> {
     git(
         &["config", "--local", "skills.autosync", "true"],
         Some(&ws.root),
@@ -625,11 +715,7 @@ pub fn enable(ws: &Workspace) -> Result<()> {
         "root backup is not configured"
     );
     let _lock = MutationGuard::acquire(ws, "enable root sync")?;
-    git(
-        &["config", "--local", "skills.autosync", "true"],
-        Some(&ws.root),
-    )?;
-    Ok(())
+    turn_on_automatic(ws)
 }
 pub fn disable(ws: &Workspace) -> Result<()> {
     repository(&ws.root)?;
@@ -738,6 +824,7 @@ pub fn run(
     preview: bool,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Report> {
+    let _lock = MutationGuard::acquire(ws, "root sync")?;
     run_checked(ws, mode, preview, None, true, false, progress)
 }
 
@@ -755,7 +842,8 @@ pub fn run_automatic(
         "consume root sync status",
     )
     .map_err(classify_auto_failure)?;
-    let mut report = run_checked(ws, Mode::Sync, false, Some(expected), false, true, progress)
+    let mut report = MutationGuard::acquire(ws, "root sync")
+        .and_then(|_lock| run_checked(ws, Mode::Sync, false, Some(expected), false, true, progress))
         .map_err(classify_auto_failure)?;
     drop(cache_lock);
     publishing();
@@ -840,6 +928,7 @@ fn remove_matching_generated_declaration(
     Ok(Some(local))
 }
 
+/// The caller holds the root's `MutationGuard`.
 fn run_checked(
     ws: &Workspace,
     mode: Mode,
@@ -854,7 +943,6 @@ fn run_checked(
         .branch
         .context("root sync is not configured; use skills sync configure URL")?;
     repository(&ws.root)?;
-    let _lock = MutationGuard::acquire(ws, "root sync")?;
     ensure_ready(ws, &branch)?;
     if let Some(expected) = expected
         && worktree_snapshot(ws)? != expected.snapshot
@@ -1016,6 +1104,28 @@ fn run_checked(
     Ok(report)
 }
 
+fn remote_has_branch(
+    options: &[&str],
+    cwd: Option<&Path>,
+    remote: &str,
+    branch: &str,
+) -> Result<bool> {
+    let branch = format!("refs/heads/{branch}");
+    let found = git_with_options(options, &["ls-remote", "--heads", remote, &branch], cwd)?;
+    Ok(!found.trim().is_empty())
+}
+
+/// Only an empty remote may lack the sync branch; the first push creates it.
+fn ensure_remote_empty(options: &[&str], cwd: Option<&Path>, remote: &str) -> Result<()> {
+    ensure!(
+        git_with_options(options, &["ls-remote", remote], cwd)?
+            .trim()
+            .is_empty(),
+        "configured branch is missing from a nonempty remote"
+    );
+    Ok(())
+}
+
 fn fetch_cached(ws: &Workspace) -> Result<()> {
     let cache = ws.root.join(".git/skills-sync-cache");
     if !cache_healthy(&cache, false) {
@@ -1057,27 +1167,13 @@ fn fetch_cached(ws: &Workspace) -> Result<()> {
 }
 
 fn fetch(ws: &Workspace, branch: &str) -> Result<()> {
-    let found = git(
-        &[
-            "ls-remote",
-            "--heads",
-            "origin",
-            &format!("refs/heads/{branch}"),
-        ],
-        Some(&ws.root),
-    )?;
-    if found.trim().is_empty() {
+    if !remote_has_branch(&[], Some(&ws.root), "origin", branch)? {
         // Do not merge stale tracking data after a remote branch deletion.
         git(
             &["update-ref", "-d", "refs/remotes/origin/skills-root-sync"],
             Some(&ws.root),
         )?;
-        ensure!(
-            git(&["ls-remote", "origin"], Some(&ws.root))?
-                .trim()
-                .is_empty(),
-            "configured branch is missing from a nonempty remote"
-        );
+        ensure_remote_empty(&[], Some(&ws.root), "origin")?;
     } else {
         git(
             &[

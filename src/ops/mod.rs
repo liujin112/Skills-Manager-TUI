@@ -181,8 +181,18 @@ fn git_command_with(
 
 /// Run `git` with arguments, returning stdout. Fails with stderr on non-zero exit.
 pub fn git(args: &[&str], cwd: Option<&Path>) -> Result<String> {
+    git_with_options(&[], args, cwd)
+}
+
+/// Like [`git`], with global options before the subcommand. Errors leave them
+/// out, because a URL among them may contain credentials.
+pub(crate) fn git_with_options(
+    options: &[&str],
+    args: &[&str],
+    cwd: Option<&Path>,
+) -> Result<String> {
     let mut cmd = git_command();
-    cmd.args(args);
+    cmd.args(options).args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }

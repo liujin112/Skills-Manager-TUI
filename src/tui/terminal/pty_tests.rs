@@ -66,6 +66,7 @@ fn fixture_shell_gets_a_fixed_environment() {
         "shell history must go nowhere:\n{output}"
     );
 }
+#[track_caller]
 fn until(mut test: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !test() {
@@ -73,6 +74,20 @@ fn until(mut test: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(10));
     }
 }
+// Keep reading while waiting, as the App does. On macOS a shell cannot run its
+// next command or exit until its output has been read.
+#[track_caller]
+fn exit_status(session: &mut Session) -> ExitStatus {
+    let mut status = None;
+    until(|| {
+        session.flush();
+        session.drain();
+        status = session.try_wait().unwrap();
+        status.is_some()
+    });
+    status.unwrap()
+}
+#[track_caller]
 fn output(session: &mut Session, needle: &str) -> String {
     let mut text = String::new();
     until(|| {
@@ -97,12 +112,7 @@ fn canonical_cwd_resize_and_exit() {
     session.write(b"stty size\r");
     output(&mut session, "19 71");
     session.write(b"exit 3\r");
-    until(|| {
-        session
-            .try_wait()
-            .unwrap()
-            .is_some_and(|s| s.code() == Some(3))
-    });
+    assert_eq!(exit_status(&mut session).code(), Some(3));
 }
 #[test]
 fn interrupt_sleep_and_background_slave_exit() {
@@ -113,13 +123,14 @@ fn interrupt_sleep_and_background_slave_exit() {
     // Input echo precedes job-control setup: SIGINT must target sleep, not sh.
     until(|| {
         session.flush();
+        session.drain();
         let foreground = unsafe { libc::tcgetpgrp(session.master.as_raw_fd()) };
         foreground > 0 && foreground != shell_pid
     });
     session.write(&[3]);
     output(&mut session, "PTY> ");
     session.write(b"sleep 2 & exit\r");
-    until(|| session.try_wait().unwrap().is_some());
+    exit_status(&mut session);
     let start = Instant::now();
     drop(session);
     assert!(start.elapsed() < Duration::from_secs(1));
