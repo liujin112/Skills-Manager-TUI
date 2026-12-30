@@ -11,7 +11,9 @@ pub const ROOT_ENV: &str = "SKILLS_HOME";
 pub const ROOT_POINTER: &str = "~/.config/skills-tui/root";
 
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Expand a leading `~` or `~/` to the home directory. Other paths are returned as-is.

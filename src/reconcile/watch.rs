@@ -52,8 +52,8 @@ fn record(path: &Path, out: &mut Stamp) -> Result<Option<std::fs::FileType>> {
             );
             return Ok(Some(file_type));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+        // A missing or inaccessible path must not suppress updates elsewhere.
+        Err(_) => {}
     }
     Ok(None)
 }

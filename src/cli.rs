@@ -1186,7 +1186,7 @@ fn indent(s: &str) -> String {
 
 fn status_detail(s: &SkillStatus) -> String {
     match s {
-        SkillStatus::MissingBaseline => "repository (missing baseline)".into(),
+        SkillStatus::MissingBaseline => "missing-baseline".into(),
         SkillStatus::Renamed { to } => format!("renamed? -> {to}"),
         SkillStatus::Invalid { reason } => format!("invalid: {reason}"),
         SkillStatus::CorruptMeta { error } => format!("corrupt-meta: {error}"),

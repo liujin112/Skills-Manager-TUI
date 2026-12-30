@@ -92,6 +92,7 @@ pub(crate) fn watch_stamp(path: &Path, meta: &fs::Metadata) -> Stamp {
 
 struct Entry {
     stamp: Option<Stamp>,
+    recheck: Option<std::time::Instant>,
     value: Arc<dyn Any + Send + Sync>,
     generation: u64,
 }
@@ -156,6 +157,9 @@ impl ReadCache {
             if let Ok(before) = &before
                 && let Some(entry) = entries.get_mut(&key)
                 && entry.stamp == *before
+                && entry
+                    .recheck
+                    .is_none_or(|due| std::time::Instant::now() < due)
             {
                 entry.generation = generation;
                 Some(entry.value.clone())
@@ -181,6 +185,23 @@ impl ReadCache {
                 entries.insert(
                     key,
                     Entry {
+                        // If two writes share a filesystem time tick, revisit
+                        // the entry once that tick has certainly elapsed.
+                        recheck: after.as_ref().and_then(|stamp| {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()?
+                                .as_secs() as i64;
+                            std::iter::once(&stamp.entry)
+                                .chain(stamp.target.iter())
+                                .any(|s| {
+                                    now.abs_diff(s.changed.0) <= 1
+                                        || now.abs_diff(s.modified.0) <= 1
+                                })
+                                .then(|| {
+                                    std::time::Instant::now() + std::time::Duration::from_secs(2)
+                                })
+                        }),
                         stamp: after,
                         value: cached,
                         generation,
