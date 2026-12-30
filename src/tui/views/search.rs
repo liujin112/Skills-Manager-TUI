@@ -132,7 +132,7 @@ pub struct SearchView {
     library_anchor: Option<SelectionAnchor>,
     batch_buttons: Vec<(Rect, char)>,
     choice_focus: ChoiceFocus,
-    updates: BTreeMap<String, skills::ops::update::CheckResult>,
+    pub(super) updates: BTreeMap<String, skills::ops::update::CheckResult>,
     decorations: BTreeMap<String, SkillDecoration>,
 }
 
@@ -1513,11 +1513,7 @@ impl SearchView {
         }
 
         let selected = self.grid.selected();
-        let visible = if cards {
-            self.grid.visible_with_partial()
-        } else {
-            self.grid.visible()
-        };
+        let visible = self.grid.visible_with_partial();
         for i in visible {
             let Some(cell) = self.grid.cell(i) else {
                 continue;
@@ -1779,7 +1775,7 @@ impl SearchView {
                 height: inner.height,
             };
             self.list_track.set(track);
-            render_vertical_scrollbar(
+            crate::tui::widgets::render_scroll_offset(
                 f,
                 track,
                 self.grouped.total_height(),
@@ -1816,7 +1812,7 @@ impl SearchView {
             .min(u16::MAX as usize) as u16;
         self.preview_scroll = self.preview_scroll.min(max);
         f.render_widget(paragraph.scroll((self.preview_scroll, 0)), content);
-        render_vertical_scrollbar(
+        crate::tui::widgets::render_scroll_offset(
             f,
             track,
             self.preview_lines,
@@ -2037,6 +2033,11 @@ impl View for SearchView {
                 return self.apply_preset(ctx);
             }
             if self.focus != Focus::Input {
+                if !super::super::keymap::plain(k)
+                    && !matches!(k.code,KeyCode::Char('a'|'f'|'b') if k.modifiers==KeyModifiers::CONTROL)
+                {
+                    return vec![];
+                }
                 match k.code {
                     KeyCode::Char('/') => {
                         self.focus_input();
@@ -2164,6 +2165,7 @@ impl View for SearchView {
                     }
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
+                    self.preview_scroll = 0;
                     if self.is_library() {
                         self.grouped.first();
                     } else {
@@ -2171,6 +2173,7 @@ impl View for SearchView {
                     }
                 }
                 KeyCode::End | KeyCode::Char('G') => {
+                    self.preview_scroll = 0;
                     if self.is_library() {
                         self.grouped.last();
                     } else {
