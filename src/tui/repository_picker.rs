@@ -209,6 +209,16 @@ impl RepositoryPicker {
             .cloned()
     }
     fn resolved_name(&self, path: &str, ctx: &Ctx) -> String {
+        if !self.selection.names.contains_key(path)
+            && let Some(record) = ctx.snap.skills.iter().find(|r| {
+                r.status == skills::reconcile::SkillStatus::Missing
+                    && r.source
+                        .as_ref()
+                        .is_some_and(|s| self.selection.fetched.repository.matches_source(s, path))
+            })
+        {
+            return record.key.rsplit('/').next().unwrap().to_owned();
+        }
         let mut paths: Vec<_> = self
             .selection
             .paths
