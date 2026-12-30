@@ -58,7 +58,7 @@ pub enum Task {
     /// the skill's path separately so the source backend can resolve it.
     Install {
         reference: String,
-        subpath: Option<String>,
+        parsed: skills::ops::install::InstallRef,
     },
 }
 
@@ -351,14 +351,10 @@ pub fn spawn_task(mut ws: Workspace, task: Task, id: u64, tx: Sender<Msg>) {
                 Task::Check(keys) => {
                     TaskOutput::Check(update::check_batch(&ws, &keys, &mut progress))
                 }
-                Task::Install { reference, subpath } => {
+                Task::Install { reference, parsed } => {
                     progress("Install: preparing source files…");
-                    let out = skills::ops::install::parse_ref(&reference, None, subpath.as_deref())
-                        .and_then(|r| {
-                            let _guard =
-                                skills::ops::sync::MutationGuard::acquire(&ws, "skill install")?;
-                            skills::ops::install::install(&ws, &r, None)
-                        });
+                    let out = skills::ops::sync::MutationGuard::acquire(&ws, "skill install")
+                        .and_then(|_guard| skills::ops::install::install(&ws, &parsed, None));
                     TaskOutput::Installed(reference, out)
                 }
                 Task::Prepare(key) => {

@@ -220,7 +220,8 @@ pub fn git_progress(args: &[&str], progress: &mut dyn FnMut(&str)) -> Result<()>
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .context("running git")?;
     let mut record = Vec::new();
     let mut tail = std::collections::VecDeque::new();
     let mut last = Instant::now() - Duration::from_secs(1);
