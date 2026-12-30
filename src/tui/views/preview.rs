@@ -240,7 +240,11 @@ impl Overlay {
             return false;
         }
         if let Some(reader) = &mut self.reader {
-            reader.mouse(m);
+            match crate::tui::widgets::popup_mouse(m, self.rect) {
+                crate::tui::widgets::PopupMouse::OutsidePress => self.reader = None,
+                crate::tui::widgets::PopupMouse::Inside => reader.mouse(m),
+                _ => {}
+            }
             return true;
         }
         match crate::tui::widgets::popup_mouse(m, self.rect) {

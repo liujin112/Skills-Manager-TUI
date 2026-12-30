@@ -511,13 +511,13 @@ impl DeployPicker {
             reader.mouse(m);
             return vec![];
         }
-        if matches!(
-            widgets::popup_mouse(m, self.rect),
-            widgets::PopupMouse::OutsidePress
-        ) {
-            return vec![Action::CloseModal];
+        match widgets::popup_mouse(m, self.rect) {
+            widgets::PopupMouse::OutsidePress => return vec![Action::CloseModal],
+            widgets::PopupMouse::Inside => {}
+            _ => return vec![],
         }
         let page = self.pages.last_mut().unwrap();
+        let scrollable = self.prompt.is_none() && page.list.rows.contains((m.column, m.row).into());
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let pos = (m.column, m.row).into();
@@ -536,8 +536,8 @@ impl DeployPicker {
                 self.focus = ChoiceFocus::List;
                 return self.key(KeyEvent::from(KeyCode::Enter), ctx);
             }
-            MouseEventKind::ScrollUp => page.list.move_by(-3, page.rows.len()),
-            MouseEventKind::ScrollDown => page.list.move_by(3, page.rows.len()),
+            MouseEventKind::ScrollUp if scrollable => page.list.move_by(-3, page.rows.len()),
+            MouseEventKind::ScrollDown if scrollable => page.list.move_by(3, page.rows.len()),
             _ => {}
         }
         vec![]
@@ -559,6 +559,8 @@ impl DeployPicker {
             .map(Prompt::label)
             .unwrap_or_else(|| self.page().title.as_str());
         f.render_widget(th.block(format!(" {title} "), true), self.rect);
+        self.buttons = [Rect::default(); 2];
+        self.pages.last_mut().unwrap().list.rows = Rect::default();
         if !size.usable {
             widgets::popup_too_small(f, size, th);
             return;
@@ -595,7 +597,9 @@ impl DeployPicker {
                 &mut page.list.state,
             );
         }
-        let hint = if self.bundle.is_some() && self.pages.len() == 1 {
+        let hint = if self.prompt.is_some() || self.focus != ChoiceFocus::List {
+            ""
+        } else if self.bundle.is_some() && self.pages.len() == 1 {
             "Enter deploy · u undeploy · p project"
         } else if self.bundle.is_some() {
             "Enter read / choose · x remove · u undeploy"

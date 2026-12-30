@@ -37,6 +37,7 @@ pub struct Reader {
     cursor: usize,
     anchor: Option<usize>,
     status: String,
+    read_error: String,
     failed_copy: Option<String>,
 }
 
@@ -61,7 +62,8 @@ impl Reader {
             top: 0,
             cursor: 0,
             anchor: None,
-            status,
+            read_error: status,
+            status: String::new(),
             failed_copy: None,
         }
     }
@@ -176,7 +178,7 @@ impl Reader {
                     'Y' => self.raw.clone(),
                     's' | 'o' => self
                         .failed_copy
-                        .take()
+                        .clone()
                         .unwrap_or_else(|| self.text().into()),
                     _ => self.text().into(),
                 };
@@ -245,7 +247,9 @@ impl Reader {
         if inner.height >= 3 {
             let line = Rect::new(inner.x, inner.bottom() - 2, inner.width, 1);
             let mark = if selected.is_some() { "MARK · " } else { "" };
-            let info = if self.status.is_empty() {
+            let info = if self.status.is_empty() && !self.read_error.is_empty() {
+                self.read_error.clone()
+            } else if self.status.is_empty() {
                 format!(
                     "{mark}{}/{} · v mark · y copy · Y all · p path",
                     row + 1,
@@ -317,6 +321,12 @@ fn transfer(key: char, text: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn navigation_keeps_read_errors() {
+        let mut reader = Reader::open(PathBuf::from("/nonexistent/skills-reader-test"));
+        reader.key(KeyEvent::from(KeyCode::Down));
+        assert!(reader.read_error.contains("Cannot read"));
+    }
     #[test]
     fn selection_survives_wrapping_resizing_and_reverse_navigation() {
         let tmp = skills::ops::DownloadDir::new("reader").unwrap();
