@@ -322,11 +322,16 @@ pub enum MetaChange {
         before: Option<meta::Source>,
         after: Option<meta::Source>,
     },
-    /// A tag's `[[tags]]` entry in the config (its colour, its description)
+    /// A tag definition (its colour, its description)
     /// moved to a new name by a rename. Recorded only for a plain rename: a
     /// merge drops the old entry in favour of the target's, and moving the
     /// target's entry "back" would steal it.
     TagEntry { from: String, to: String },
+    TagDescription {
+        name: String,
+        before: Option<String>,
+        after: Option<String>,
+    },
     /// Restore a deleted definition even when it contained no skills.
     /// `document` is the file the definition was removed with, so restoring
     /// it brings back hand-written comments and key order as well.
@@ -379,6 +384,15 @@ impl MetaChange {
                 skill,
                 added: removed,
                 removed: added,
+            },
+            MetaChange::TagDescription {
+                name,
+                before,
+                after,
+            } => MetaChange::TagDescription {
+                name,
+                before: after,
+                after: before,
             },
             MetaChange::TagEntry { from, to } => MetaChange::TagEntry { from: to, to: from },
             MetaChange::TagExistence {
@@ -454,8 +468,9 @@ impl MetaChange {
             // The text goes in the line: one note looks much like another, and
             // this is what a confirmation is for.
             MetaChange::TagEntry { from, to } => {
-                format!("move the [[tags]] entry {from} to {to}")
+                format!("rename tag {from} to {to}")
             }
+            MetaChange::TagDescription { name, .. } => format!("change description of tag {name}"),
             MetaChange::TagExistence { tag, present, .. } => format!(
                 "{} tag {}",
                 if *present { "restore" } else { "remove" },
@@ -521,14 +536,19 @@ impl MetaChange {
                 Ok(match (names.contains(from), names.contains(to)) {
                     (true, false) => Fate::Ready,
                     (false, true) => Fate::Done,
-                    (false, false) => {
-                        Fate::Blocked(format!("no [[tags]] entry for {from} any more"))
-                    }
-                    (true, true) => {
-                        Fate::Blocked(format!("{to} now has a [[tags]] entry of its own"))
-                    }
+                    (false, false) => Fate::Blocked(format!("no tag {from} any more")),
+                    (true, true) => Fate::Blocked(format!("{to} is now a separate tag")),
                 })
             }
+            MetaChange::TagDescription {
+                name,
+                before,
+                after,
+            } => Ok(match ws.tags.load(name)? {
+                Some(t) if &t.description == after => Fate::Done,
+                Some(t) if &t.description == before => Fate::Ready,
+                _ => Fate::Blocked(format!("tag {name} changed since editing")),
+            }),
             MetaChange::TagExistence { tag, present, .. } => {
                 let config = Config::load(&ws.root)?;
                 Ok(
@@ -638,7 +658,7 @@ impl MetaChange {
             }
             MetaChange::TagEntry { from, to } => {
                 Config::rename_tag_entry(&ws.root, from, to)?;
-                Ok(format!("[[tags]] entry {from} moved to {to}"))
+                Ok(format!("tag {from} renamed to {to}"))
             }
             MetaChange::TagExistence {
                 tag,
@@ -657,6 +677,9 @@ impl MetaChange {
                     if *present { "restored" } else { "removed" },
                     tag.name
                 ))
+            }
+            MetaChange::TagDescription { name, after, .. } => {
+                edit::tag_description(ws, name, after.as_deref())
             }
             MetaChange::Note { skill, after, .. } => {
                 edit::note_set(ws, skill, after.as_deref())?;
@@ -761,7 +784,7 @@ fn same_tag_definition(left: &crate::config::TagConfig, right: &crate::config::T
 /// The note a skill carries now. The outer `None` is "no such skill", the inner
 /// one "no note".
 fn current_note(ws: &Workspace, skill: &str) -> Result<Option<Option<String>>> {
-    match ws.meta.load(skill).ok().flatten() {
+    match ws.meta.load(skill)? {
         Some(m) => Ok(Some(m.note)),
         None => Ok(ws.skill_path(skill).is_dir().then_some(None)),
     }
@@ -769,7 +792,7 @@ fn current_note(ws: &Workspace, skill: &str) -> Result<Option<Option<String>>> {
 
 /// The source a skill records now, with the same two layers as `current_note`.
 fn current_source(ws: &Workspace, skill: &str) -> Result<Option<Option<meta::Source>>> {
-    match ws.meta.load(skill).ok().flatten() {
+    match ws.meta.load(skill)? {
         Some(m) => Ok(Some(m.source)),
         None => Ok(ws.skill_path(skill).is_dir().then_some(None)),
     }
@@ -831,6 +854,24 @@ pub fn tag_edit(
             to: (*to).clone(),
         });
     } else {
+        for (tag, document) in ws.tags.documents()? {
+            if tag.skills.is_empty() && came.contains(&&tag.name) {
+                changes.push(MetaChange::TagExistence {
+                    tag,
+                    document,
+                    present: true,
+                });
+            } else if let Some((prior, _)) =
+                documents_before.iter().find(|(t, _)| t.name == tag.name)
+                && prior.description != tag.description
+            {
+                changes.push(MetaChange::TagDescription {
+                    name: tag.name,
+                    before: prior.description.clone(),
+                    after: tag.description,
+                });
+            }
+        }
         for (tag, document) in documents_before {
             if gone.contains(&&tag.name) {
                 changes.push(MetaChange::TagExistence {
@@ -944,7 +985,7 @@ pub fn preset_create_with(
     );
     crate::ops::require_existing_keys(ws, &skills)?;
     let mut preset = crate::preset::Preset {
-        name: name.to_string(),
+        name: crate::group_filename::normalize_name(name)?,
         description: description
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1261,7 +1302,18 @@ impl WriteBack {
                     return Ok(format!("{why}; related {kind} changes left as they are"));
                 }
                 let mut done = Vec::new();
+                let mut definition = false;
                 for c in changes {
+                    if definition
+                        && matches!(c, MetaChange::Tags { .. })
+                        && matches!(c.fate(ws)?, Fate::Done)
+                    {
+                        continue;
+                    }
+                    definition |= matches!(
+                        c,
+                        MetaChange::TagExistence { .. } | MetaChange::TagEntry { .. }
+                    ) && matches!(c.fate(ws)?, Fate::Ready);
                     done.push(c.apply(ws)?);
                 }
                 Ok(done.join("; "))

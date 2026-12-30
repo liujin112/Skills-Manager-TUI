@@ -692,8 +692,10 @@ impl SearchView {
             return vec![Action::BatchMeta(
                 Box::new(move |ws| {
                     skills::history::tag_edit(ws, |ws| {
+                        let mut found = false;
                         skills::config::Config::edit_tags(&ws.root, |tags| {
                             if let Some(group) = tags.iter_mut().find(|t| t.name == tag) {
+                                found = true;
                                 group.skills.retain(|key| !removed.contains(key));
                                 for key in &added {
                                     if !group.skills.contains(key) {
@@ -702,6 +704,7 @@ impl SearchView {
                                 }
                             }
                         })?;
+                        anyhow::ensure!(found, "no such tag: {tag}");
                         Ok(format!("updated members of {tag}"))
                     })
                 }),

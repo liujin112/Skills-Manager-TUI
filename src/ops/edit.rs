@@ -37,7 +37,7 @@ pub fn tag_create(ws: &Workspace, name: &str) -> Result<String> {
         color: None,
         description: None,
     })?;
-    Ok(format!("created {name} — open Actions to edit skills"))
+    Ok(format!("created {name}"))
 }
 
 pub fn tag_description(ws: &Workspace, name: &str, text: Option<&str>) -> Result<String> {
@@ -71,7 +71,12 @@ pub fn tag_add(ws: &Workspace, key: &str, tags: &[String]) -> Result<Vec<String>
 
 pub fn tag_remove(ws: &Workspace, key: &str, tags: &[String]) -> Result<Vec<String>> {
     let mut current = Config::load(&ws.root)?.skill_tags(key);
-    current.retain(|t| !tags.iter().any(|remove| remove.trim() == t));
+    let removing = tags
+        .iter()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| crate::group_filename::normalize_name(t))
+        .collect::<Result<std::collections::BTreeSet<_>>>()?;
+    current.retain(|t| !removing.contains(t));
     tag_set(ws, key, &current)
 }
 
@@ -85,9 +90,9 @@ pub fn tag_set(ws: &Workspace, key: &str, tags: &[String]) -> Result<Vec<String>
     );
     let names: std::collections::BTreeSet<_> = tags
         .iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| crate::group_filename::normalize_name(t))
+        .collect::<Result<_>>()?;
     Config::edit_tags(&ws.root, |groups| {
         for tag in groups.iter_mut() {
             tag.skills.retain(|s| s != key);
@@ -111,7 +116,12 @@ pub fn tag_set(ws: &Workspace, key: &str, tags: &[String]) -> Result<Vec<String>
 pub fn tag_rename(ws: &Workspace, old: &str, new: &str) -> Result<usize> {
     let new = new.trim();
     anyhow::ensure!(!new.is_empty(), "new tag name is empty");
-    let count = ws.tags.load(old)?.map_or(0, |tag| tag.skills.len());
+    let count = ws
+        .tags
+        .load(old)?
+        .with_context(|| format!("no such tag: {old}"))?
+        .skills
+        .len();
     ws.tags.rename(old, new)?;
     Ok(count)
 }
@@ -123,17 +133,13 @@ pub fn tag_merge(ws: &Workspace, source: &str, target: &str) -> Result<usize> {
 }
 
 pub fn tag_delete(ws: &Workspace, tag: &str) -> Result<usize> {
-    let mut count = 0;
-    Config::edit_tags(&ws.root, |tags| {
-        tags.retain(|t| {
-            if t.name == tag {
-                count = t.skills.len();
-                false
-            } else {
-                true
-            }
-        });
-    })?;
+    let count = ws
+        .tags
+        .load(tag)?
+        .with_context(|| format!("no such tag: {tag}"))?
+        .skills
+        .len();
+    ws.tags.remove(tag)?;
     Ok(count)
 }
 

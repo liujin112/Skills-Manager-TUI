@@ -486,13 +486,15 @@ impl Batch {
             anyhow::ensure!(config.tags_enabled, "Tags are disabled");
             anyhow::ensure!(!keys.is_empty(), "No skills selected");
             anyhow::ensure!(!name.is_empty(), "Invalid tag name");
-            skills::tag::validate_name(&name)?;
             for key in &keys {
                 anyhow::ensure!(ws.skill_path(key).is_dir(), "no such skill: {key}");
             }
             history::tag_edit(ws, |ws| {
                 skills::config::Config::edit_tags(&ws.root, |tags| {
                     if !tags.iter().any(|t| t.name == name) {
+                        if !add {
+                            return;
+                        }
                         tags.push(skills::config::TagConfig {
                             name: name.clone(),
                             skills: vec![],

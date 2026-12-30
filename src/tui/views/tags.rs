@@ -143,11 +143,14 @@ impl TagsView {
         };
         vec![Action::WriteMeta(Box::new(move |ws| {
             history::tag_edit(ws, |ws| {
-                Config::edit_tags(&ws.root, |tags| {
+                let mut found = false;
+                skills::config::Config::edit_tags(&ws.root, |tags| {
                     if let Some(group) = tags.iter_mut().find(|t| t.name == tag) {
+                        found = true;
                         group.skills.retain(|key| !keys.contains(key));
                     }
                 })?;
+                anyhow::ensure!(found, "no such tag: {tag}");
                 Ok(format!("removed {} skill(s) from {tag}", keys.len()))
             })
         }))]
