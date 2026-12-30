@@ -57,7 +57,7 @@ fn safety(root: &Path) -> Result<()> {
         let kind = entry.file_type();
         if kind.is_symlink() {
             let target = std::fs::read_link(entry.path())?;
-            if link_escapes(relative, &target) {
+            if link_escapes(root, relative, &target) {
                 bail!(
                     "skill symlink {} escapes the skill directory (target {})",
                     relative.display(),
@@ -74,18 +74,21 @@ fn safety(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn link_escapes(link: &Path, target: &Path) -> bool {
-    let mut depth = link
-        .parent()
-        .map_or(0, |parent| parent.components().count());
-    let mut descended = false;
+fn link_escapes(root: &Path, link: &Path, target: &Path) -> bool {
+    let mut path = link.parent().unwrap_or(Path::new("")).to_owned();
     for component in target.components() {
         match component {
             Component::CurDir => {}
-            // A normal component could itself be a link to an ancestor.
-            Component::Normal(_) => descended = true,
-            Component::ParentDir if !descended && depth > 0 => depth -= 1,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
+            Component::Normal(part) => path.push(part),
+            Component::ParentDir => {
+                // A link may point to an ancestor. Never cancel such a
+                // component lexically, even if the final target is missing.
+                if path.as_os_str().is_empty() || root.join(&path).is_symlink() {
+                    return true;
+                }
+                path.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => return true,
         }
     }
     false
@@ -106,6 +109,7 @@ mod tests {
         fs::write(root.join("resources/data"), "data").unwrap();
         std::os::unix::fs::symlink("resources/data", root.join("inside")).unwrap();
         std::os::unix::fs::symlink("../inside", root.join("resources/also-inside")).unwrap();
+        std::os::unix::fs::symlink("resources/../inside", root.join("via-real-directory")).unwrap();
         safety(root).unwrap();
 
         std::os::unix::fs::symlink(".", root.join("p")).unwrap();
