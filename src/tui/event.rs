@@ -29,7 +29,10 @@ pub enum Msg {
 /// Long-running work executed off the UI thread.
 #[derive(Debug, Clone)]
 pub enum Task {
-    RepairPlan(skills::ops::repair::Options),
+    RepairPlan(
+        skills::ops::repair::Options,
+        std::collections::BTreeSet<String>,
+    ),
     RepairApply(skills::ops::repair::RepairPlan),
     SyncConfigure {
         url: String,
@@ -89,7 +92,7 @@ impl Task {
 
     pub fn label(&self) -> Option<String> {
         match self {
-            Self::RepairPlan(_) => Some("Scan and preview health repairs".into()),
+            Self::RepairPlan(..) => Some("Scan and preview health repairs".into()),
             Self::RepairApply(_) => Some("Apply health repairs".into()),
             Self::SyncConfigure { .. } => Some("Configure root backup".into()),
             Self::SyncEnable => Some("Enable automatic root backup".into()),
@@ -129,6 +132,7 @@ pub enum TaskOutput {
     RepairPlan(
         skills::ops::repair::Options,
         Result<skills::ops::repair::RepairPlan>,
+        std::collections::BTreeSet<String>,
     ),
     RepairApplied(Result<skills::ops::repair::Report>),
     SyncConfigured(Result<()>),
@@ -329,9 +333,9 @@ pub fn spawn_task(mut ws: Workspace, task: Task, id: u64, tx: Sender<Msg>) {
                 let _ = tx.send(Msg::Progress(id, text.into()));
             };
             let out = match task {
-                Task::RepairPlan(options) => {
+                Task::RepairPlan(options, skipped) => {
                     let result = skills::ops::repair::build_plan(&ws, &options);
-                    TaskOutput::RepairPlan(options, result)
+                    TaskOutput::RepairPlan(options, result, skipped)
                 }
                 Task::RepairApply(plan) => {
                     TaskOutput::RepairApplied(skills::ops::repair::apply_plan(&ws, &plan))

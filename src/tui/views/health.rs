@@ -133,6 +133,9 @@ impl HealthView {
         if self.preview.is_open() {
             return vec![];
         }
+        if !self.filter.editing {
+            return vec![];
+        }
         let actions = self.filter.paste(text);
         self.rebuild(ctx);
         actions
@@ -174,6 +177,8 @@ impl HealthView {
             let previous = self.list.selected();
             self.list.move_by(delta.signum(), self.rows.len());
             if self.list.selected() == previous {
+                self.list
+                    .select(self.rows.iter().position(|r| r.heading.is_none()));
                 break;
             }
         }
@@ -365,6 +370,7 @@ impl HealthView {
             yes
         });
         let selection = selected
+            .clone()
             .and_then(|(agent, key)| {
                 self.rows
                     .iter()
@@ -373,6 +379,13 @@ impl HealthView {
             .or_else(|| self.rows.iter().position(|r| r.heading.is_none()));
         self.list.select(selection);
         self.list.clamp(self.rows.len());
+        if self
+            .selected_row()
+            .map(|r| (r.agent.clone(), r.key.clone()))
+            != selected
+        {
+            self.detail_scroll = 0;
+        }
         self.class_counts = [
             self.rows
                 .iter()
@@ -556,7 +569,9 @@ impl HealthView {
             } else {
                 r.tags.join(", ")
             };
-            lines.push(kv("tags", tags, th));
+            if ctx.settings.tags_enabled {
+                lines.push(kv("tags", tags, th));
+            }
             source_line(lines);
             if let Some(n) = &r.note {
                 lines.push(kv("note", n.lines().next().unwrap_or("").to_string(), th));
@@ -651,12 +666,19 @@ impl HealthView {
                 lines.push(text("This repository skill has no upstream source record. Restore its source metadata before checking for updates.".into()));
             }
             SkillStatus::Missing => {
-                lines.push(text(format!(
-                    "There is a metadata file for this name but no directory at {}. The \
+                if r.meta.is_some() {
+                    lines.push(text(format!(
+                        "There is a metadata file for this name but no directory at {}. The \
                      metadata is kept until you decide what to do with it.",
-                    r.path.display()
-                )));
-                lines.push(kv("meta", ctx.ws.meta.path(&key).display().to_string(), th));
+                        r.path.display()
+                    )));
+                    lines.push(kv("meta", ctx.ws.meta.path(&key).display().to_string(), th));
+                } else {
+                    lines.push(text(format!(
+                        "A tag or preset still references this missing skill at {}.",
+                        r.path.display()
+                    )));
+                }
                 meta_lines(&mut lines);
                 match &r.source {
                     Some(Source::Git { .. } | Source::Archive { .. }) => actions.push(action(
@@ -807,20 +829,12 @@ impl HealthView {
             return;
         };
         // Count wrapped rows so the wheel cannot scroll past the end.
-        let wrap_w = inner.width.max(1) as usize;
-        self.detail_rows = lines
-            .iter()
-            .map(|l| width(&l.to_string()).max(1).div_ceil(wrap_w))
-            .sum();
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+        self.detail_rows = paragraph.line_count(inner.width.max(1));
         self.detail_height = inner.height;
         let max = self.detail_rows.saturating_sub(inner.height as usize) as u16;
         self.detail_scroll = self.detail_scroll.min(max);
-        f.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .scroll((self.detail_scroll, 0)),
-            inner,
-        );
+        f.render_widget(paragraph.scroll((self.detail_scroll, 0)), inner);
     }
 }
 
@@ -1041,9 +1055,19 @@ impl View for HealthView {
                 )
             } else {
                 format!(
-                    "everything is healthy\n{} skills · {} agents checked\nRemote sources have not been checked for updates.",
+                    "everything is healthy\n{} skills · {} agents checked\n{}",
                     ctx.snap.skills.len(),
-                    ctx.snap.agents.len()
+                    ctx.snap.agents.len(),
+                    if ctx.snap.skills.iter().any(|s| s
+                        .source
+                        .as_ref()
+                        .is_some_and(Source::is_remote)
+                        && !self.checks.contains_key(&s.key))
+                    {
+                        "Remote sources have not been checked for updates."
+                    } else {
+                        "All checked sources are up to date."
+                    }
                 )
             };
             f.render_widget(
@@ -2091,6 +2115,10 @@ impl RepairDialog {
         dialog
     }
 
+    pub fn with_skipped(mut self, skipped: BTreeSet<String>) -> Self {
+        self.skipped = skipped;
+        self
+    }
     pub fn hints(&self) -> Hints {
         if let Some(resolve) = &self.resolve {
             if resolve.shown.is_empty() {
@@ -2178,7 +2206,7 @@ impl RepairDialog {
         }
         vec![
             Action::CloseModal,
-            Action::Spawn(Task::RepairPlan(self.options.clone())),
+            Action::Spawn(Task::RepairPlan(self.options.clone(), self.skipped.clone())),
         ]
     }
 
@@ -2214,13 +2242,7 @@ impl RepairDialog {
                 skill.status.is_present() && skill.deployment_name() == Some(link_name.as_str())
             })
             .inspect(|_| resolve.eligible += 1)
-            .filter(|skill| {
-                skill.key.to_lowercase().contains(&query)
-                    || skill
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name.contains(&query))
-            })
+            .filter(|skill| skill.key.to_lowercase().contains(&query))
             .map(|skill| skill.key.clone())
             .collect();
         resolve.list.first(resolve.shown.len());
@@ -2271,6 +2293,7 @@ impl RepairDialog {
         else {
             return false;
         };
+        self.skipped.remove(issue.id());
         self.options
             .deployments
             .insert(issue.id().to_string(), chosen);
@@ -2302,7 +2325,10 @@ impl RepairDialog {
                     if self.accept_resolve() {
                         return vec![
                             Action::CloseModal,
-                            Action::Spawn(Task::RepairPlan(self.options.clone())),
+                            Action::Spawn(Task::RepairPlan(
+                                self.options.clone(),
+                                self.skipped.clone(),
+                            )),
                         ];
                     }
                 }
@@ -2643,9 +2669,22 @@ impl RepairDialog {
                 popup_too_small(frame, size, theme);
                 return;
             }
+            let label = if inside.width > 12 { "Search: " } else { "/" };
             frame.render_widget(
-                Paragraph::new(format!("Search: {}", resolve.input.value())).style(theme.accent()),
-                Rect::new(inside.x + 1, inside.y, inside.width.saturating_sub(2), 1),
+                Paragraph::new(label).style(theme.accent()),
+                Rect::new(inside.x, inside.y, label.len() as u16, 1),
+            );
+            resolve.input.render(
+                frame,
+                Rect::new(
+                    inside.x + label.len() as u16,
+                    inside.y,
+                    inside.width.saturating_sub(label.len() as u16),
+                    1,
+                ),
+                true,
+                "",
+                theme,
             );
             resolve.list.rows = Rect::new(
                 inside.x + 1,
@@ -3095,7 +3134,7 @@ mod deployment_repair_dialog_tests {
                 let actions = dialog.key(key(KeyCode::Enter), ctx);
                 assert!(matches!(
                     actions.as_slice(),
-                    [Action::CloseModal, Action::Spawn(Task::RepairPlan(options))]
+                    [Action::CloseModal, Action::Spawn(Task::RepairPlan(options,_))]
                         if options.deployments.get("test/shared").map(String::as_str) == Some("beta")
                 ));
                 assert!(dialog.resolve.is_none());

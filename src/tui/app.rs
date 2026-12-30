@@ -968,9 +968,10 @@ impl App {
                 }
                 vec![Action::Error(error)]
             }
-            TaskOutput::RepairPlan(options, result) => match result {
+            TaskOutput::RepairPlan(options, result, skipped) => match result {
                 Ok(plan) => vec![Action::OpenModal(Box::new(Modal::HealthRepair(Box::new(
-                    super::views::health::RepairDialog::preview(options, plan),
+                    super::views::health::RepairDialog::preview(options, plan)
+                        .with_skipped(skipped),
                 ))))],
                 Err(e) => vec![Action::Error(format!("Repair preview: {e:#}"))],
             },
