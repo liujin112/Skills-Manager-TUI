@@ -137,7 +137,12 @@ fn agent_dirs(ws: &Workspace, agents: &[String]) -> Result<Vec<(String, PathBuf)
             .with_context(|| format!("unknown agent: {a}"))?;
         let path = cfg.skills_path();
         let identity = std::fs::canonicalize(&path).unwrap_or(path.clone());
-        if seen.insert(identity) {
+        anyhow::ensure!(
+            path.is_absolute(),
+            "agent path must be absolute (is HOME set?): {}",
+            path.display()
+        );
+        if path.is_symlink() || seen.insert(identity) {
             out.push((cfg.key.clone(), path));
         }
     }
@@ -270,6 +275,13 @@ pub fn plan_undeploy(
                             skill: skill.clone(),
                             reason: "not deployed".into(),
                         });
+                    }
+                    Some(EntryState::Broken { target }) if target != &ws.skill_path(skill) => {
+                        actions.push(Action::Skip {
+                            agent: agent.clone(),
+                            skill: skill.clone(),
+                            reason: "unrelated broken link; use agents clean".into(),
+                        })
                     }
                     Some(EntryState::Deployed) | Some(EntryState::Broken { .. }) => actions.push(
                         Action::unlink(agent.clone(), skill.clone(), dir.join(name))?,
@@ -423,22 +435,28 @@ pub fn plan_relink(
                         .into(),
                 })
             }
-            EntryState::Shadow { same_content: true } => actions.push(Action::Relink {
-                agent: agent.clone(),
-                skill: snap
-                    .skills
-                    .iter()
-                    .find(|s| s.deployment_name() == Some(name))
-                    .map(|s| s.key.clone())
-                    .unwrap_or_else(|| name.into()),
-                path: dir.join(name),
-                target: snap
-                    .skills
-                    .iter()
-                    .find(|s| s.deployment_name() == Some(name))
-                    .map(|s| s.path.clone())
-                    .unwrap_or_else(|| ws.skill_path(name)),
-            }),
+            EntryState::Shadow { same_content: true } => {
+                if let Some(record) = snap.skills.iter().find(|s| {
+                    s.deployment_name() == Some(name)
+                        && matches!(
+                            s.deploy.get(&agent),
+                            Some(DeployState::Shadow { same_content: true })
+                        )
+                }) {
+                    actions.push(Action::Relink {
+                        agent: agent.clone(),
+                        skill: record.key.clone(),
+                        path: dir.join(name),
+                        target: record.path.clone(),
+                    });
+                } else {
+                    actions.push(Action::Skip {
+                        agent: agent.clone(),
+                        skill: name.into(),
+                        reason: "no matching Library copy".into(),
+                    });
+                }
+            }
             EntryState::Shadow {
                 same_content: false,
             } => actions.push(Action::Skip {
