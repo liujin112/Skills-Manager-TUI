@@ -78,11 +78,13 @@ fn link_escapes(link: &Path, target: &Path) -> bool {
     let mut depth = link
         .parent()
         .map_or(0, |parent| parent.components().count());
+    let mut descended = false;
     for component in target.components() {
         match component {
             Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir if depth > 0 => depth -= 1,
+            // A normal component could itself be a link to an ancestor.
+            Component::Normal(_) => descended = true,
+            Component::ParentDir if !descended && depth > 0 => depth -= 1,
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
         }
     }
@@ -106,6 +108,10 @@ mod tests {
         std::os::unix::fs::symlink("../inside", root.join("resources/also-inside")).unwrap();
         safety(root).unwrap();
 
+        std::os::unix::fs::symlink(".", root.join("p")).unwrap();
+        std::os::unix::fs::symlink("p/../outside", root.join("indirect")).unwrap();
+        assert!(safety(root).is_err());
+        fs::remove_file(root.join("indirect")).unwrap();
         std::os::unix::fs::symlink("../outside", root.join("escape")).unwrap();
         let error = safety(root).unwrap_err().to_string();
         assert!(error.contains("escape") && error.contains("escapes"));
