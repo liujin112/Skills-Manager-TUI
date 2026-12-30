@@ -1555,3 +1555,97 @@ fn scoped_actions_undo_the_columns_that_changed() {
     assert!(apply.apply(&ws).is_err());
     assert!(f.agent_b.join("item").is_symlink());
 }
+
+#[test]
+fn stale_aliases_and_broken_external_links_are_not_owned_by_undeploy() {
+    let f = Fixture::new("owned-links");
+    f.add_skill("item", "test");
+    std::fs::create_dir_all(&f.agent_b).unwrap();
+    std::os::unix::fs::symlink(&f.agent_b, &f.agent_a).unwrap();
+    let ws = f.ws();
+    let plan = deploy::plan_deploy(
+        &ws,
+        &ws.scan().unwrap(),
+        &["item".into()],
+        &["a".into(), "b".into()],
+    )
+    .unwrap();
+    deploy::apply(&plan).unwrap();
+    assert_eq!(
+        f.agent_b.join("item").canonicalize().unwrap(),
+        f.root.join("item")
+    );
+    std::fs::remove_file(f.agent_b.join("item")).unwrap();
+    std::os::unix::fs::symlink(f.base.join("missing"), f.agent_b.join("item")).unwrap();
+    let undo =
+        deploy::plan_undeploy(&ws, &ws.scan().unwrap(), &["item".into()], &["b".into()]).unwrap();
+    assert_eq!(deploy::apply(&undo).unwrap(), 0);
+    assert!(f.agent_b.join("item").is_symlink());
+}
+
+#[test]
+fn duplicate_names_relink_only_to_the_matching_library_directory() {
+    let f = Fixture::new("same-name-shadow");
+    f.add_skill("item", "different");
+    for path in [f.root.join("other"), f.agent_a.join("item")] {
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join("SKILL.md"),
+            "---\nname: item\ndescription: copy\n---\n",
+        )
+        .unwrap();
+    }
+    let ws = f.ws();
+    let snap = ws.scan().unwrap();
+    assert_eq!(
+        snap.get("item").unwrap().deploy["a"],
+        DeployState::Shadow {
+            same_content: false
+        }
+    );
+    assert_eq!(
+        snap.get("other").unwrap().deploy["a"],
+        DeployState::Shadow { same_content: true }
+    );
+    let actions = deploy::plan_relink(&ws, &snap, "a", &[]).unwrap();
+    deploy::apply(&actions).unwrap();
+    assert_eq!(
+        f.agent_a.join("item").canonicalize().unwrap(),
+        f.root.join("other")
+    );
+}
+
+#[test]
+fn rename_failing_before_the_move_keeps_deployments() {
+    let f = Fixture::new("rename-preflight");
+    f.add_skill("item", "test");
+    let ws = f.ws();
+    deploy::apply(
+        &deploy::plan_deploy(&ws, &ws.scan().unwrap(), &["item".into()], &["a".into()]).unwrap(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(f.root.join("local")).unwrap();
+    std::fs::write(f.root.join("local/occupied"), "not a directory").unwrap();
+    assert!(edit::rename(&ws, &ws.scan().unwrap(), "item", "local/occupied/item").is_err());
+    assert_eq!(
+        f.agent_a.join("item").canonicalize().unwrap(),
+        f.root.join("item")
+    );
+}
+
+#[test]
+fn local_install_and_adopt_cannot_publish_beyond_a_namespace_link() {
+    let f = Fixture::new("nested-local");
+    let ws = f.ws();
+    let source = f.base.join("input");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("SKILL.md"), "---\nname: item\n---\n").unwrap();
+    let reference = install::InstallRef::Local(source.clone());
+    let key = install::install(&ws, &reference, Some("local/parent/copy")).unwrap();
+    assert!(ws.scan().unwrap().get(&key).is_some());
+    std::os::unix::fs::symlink(&f.base, f.root.join("local/escape")).unwrap();
+    assert!(install::install(&ws, &reference, Some("local/escape/new")).is_err());
+    assert!(install::adopt(&ws, &source, Some("local/escape/new")).is_err());
+    assert!(source.join("SKILL.md").exists());
+    assert!(!f.base.join("new").exists());
+}

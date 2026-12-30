@@ -46,6 +46,7 @@ impl MutationScope {
 
 /// Download and inspection workspace outside the tracked root. Keep final
 /// installation staging on the root filesystem so publication stays atomic.
+#[derive(Debug)]
 pub struct DownloadDir {
     path: Option<std::path::PathBuf>,
 }
@@ -132,6 +133,33 @@ pub fn swap_dir(root: &Path, dest: &Path, new_dir: &Path) -> Result<()> {
     }
     if had_old {
         let _ = std::fs::remove_dir_all(&aside);
+    }
+    Ok(())
+}
+
+/// A nested destination must stay discoverable and inside the Library.
+/// The last component may itself be a managed skill symlink.
+pub(crate) fn check_skill_parent(root: &Path, path: &Path) -> Result<()> {
+    let relative = path
+        .strip_prefix(root)
+        .context("destination outside the Library")?;
+    let mut parent = root.to_path_buf();
+    for component in relative
+        .parent()
+        .context("missing destination parent")?
+        .components()
+    {
+        parent.push(component);
+        anyhow::ensure!(
+            !parent.is_symlink(),
+            "skill destination crosses a symlink: {}",
+            parent.display()
+        );
+        anyhow::ensure!(
+            !parent.join(crate::skill::SKILL_FILE).is_file(),
+            "cannot nest a skill inside {}",
+            parent.display()
+        );
     }
     Ok(())
 }

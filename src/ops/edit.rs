@@ -200,6 +200,7 @@ pub fn rename(ws: &Workspace, snap: &Snapshot, old: &str, new: &str) -> Result<V
     record
         .deployment_name()
         .context("skill has no valid declared name")?;
+    super::check_skill_parent(&ws.root, &to)?;
     ws.meta.check_rename(old, new)?;
     let presets = ws.presets.list()?;
     let mut log = Vec::new();

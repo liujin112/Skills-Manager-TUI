@@ -134,6 +134,7 @@ pub fn install(ws: &Workspace, r: &InstallRef, name: Option<&str>) -> Result<Str
             "local installs cannot use repos/; use local/ instead"
         );
         let dest = ws.skill_path(&key);
+        super::check_skill_parent(&ws.root, &dest)?;
         if dest.exists() || crate::util::is_symlink(&dest) {
             bail!("{key} already exists in the skills root");
         }
@@ -203,6 +204,7 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
         crate::repository::alias_of(&key).is_none(),
         "local adoption cannot use repos/; use local/ instead"
     );
+    super::check_skill_parent(&ws.root, &dest)?;
     if path.parent() == Some(ws.root.as_path()) {
         if key != path.file_name().unwrap().to_string_lossy() {
             bail!("cannot rename while adopting a skill already in the root; use `rename`");
