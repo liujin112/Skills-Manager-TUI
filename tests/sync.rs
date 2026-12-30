@@ -874,3 +874,302 @@ fn first_pull_preserves_ignored_local_files_and_legacy_backups_require_migration
     );
     assert!(!three.root.join(".skills-sync.json").exists());
 }
+
+fn cli_configure(root: &Path, url: &Path, branch: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_skills"))
+        .arg("--root")
+        .arg(root)
+        .args(["sync", "configure"])
+        .arg(url)
+        .args(["--branch", branch])
+        .output()
+        .unwrap()
+}
+
+fn assert_configures(root: &Path, url: &Path, branch: &str) {
+    let output = cli_configure(root, url, branch);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn configure_error(root: &Path, url: &Path, branch: &str) -> String {
+    let output = cli_configure(root, url, branch);
+    assert!(!output.status.success(), "configure should have failed");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Origin URL, sync branch and the raw automatic-sync value.
+fn sync_settings(root: &Path) -> [Option<String>; 3] {
+    ["remote.origin.url", "skills.sync-branch", "skills.autosync"].map(|key| {
+        git(&["config", "--local", "--get", key], Some(root))
+            .ok()
+            .map(|value| value.trim().to_owned())
+    })
+}
+
+fn expected_settings(url: &Path, branch: &str, automatic: &str) -> [Option<String>; 3] {
+    [url.to_str().unwrap(), branch, automatic].map(|value| Some(value.to_owned()))
+}
+
+fn reject_pushes(repo: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.join("hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho 'pushes are closed' >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn configure_with_an_unusable_remote_leaves_a_fresh_root_untouched() {
+    let tmp = DownloadDir::new("root-configure-remote").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let one = ws(&tmp.path().join("one"));
+    write(&one, "one", "first machine");
+    let before = directory_entries(&one.root);
+
+    let error = configure_error(&one.root, &tmp.path().join("missing.git"), "main");
+    assert!(error.contains("missing.git"), "{error}");
+    assert_eq!(directory_entries(&one.root), before);
+
+    assert_configures(&one.root, &repo, "main");
+    assert_eq!(
+        sync_settings(&one.root),
+        expected_settings(&repo, "main", "true")
+    );
+    assert_eq!(
+        git(&["show", "main:one"], Some(&repo)).unwrap(),
+        "first machine"
+    );
+
+    let two = ws(&tmp.path().join("two"));
+    write(&two, "two", "second machine");
+    let before = directory_entries(&two.root);
+    let error = configure_error(&two.root, &repo, "mian");
+    assert!(error.contains("configured branch is missing"), "{error}");
+    assert_eq!(directory_entries(&two.root), before);
+}
+
+#[test]
+fn configure_does_not_print_credentials_from_the_url() {
+    let tmp = DownloadDir::new("root-configure-credentials").unwrap();
+    let one = ws(&tmp.path().join("one"));
+    let error = configure_error(
+        &one.root,
+        Path::new("http://user:sample-token@127.0.0.1:1/backup.git"),
+        "main",
+    );
+    assert!(error.contains("ls-remote"), "{error}");
+    assert!(!error.contains("sample-token"), "{error}");
+}
+
+#[test]
+fn configure_with_a_wrong_branch_can_be_corrected() {
+    let tmp = DownloadDir::new("root-configure-branch").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let one = ws(&tmp.path().join("one"));
+    write(&one, "one", "first machine");
+    assert_configures(&one.root, &repo, "main");
+
+    let two = ws(&tmp.path().join("two"));
+    configure_error(&two.root, &repo, "mian");
+    assert_configures(&two.root, &repo, "main");
+    assert_eq!(
+        sync_settings(&two.root),
+        expected_settings(&repo, "main", "true")
+    );
+    assert_eq!(
+        fs::read_to_string(two.root.join("one")).unwrap(),
+        "first machine"
+    );
+}
+
+#[test]
+fn configure_resolves_a_relative_url_from_a_fresh_root_inside_another_repository() {
+    let tmp = DownloadDir::new("root-configure-relative").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let parent = tmp.path().join("parent");
+    fs::create_dir_all(&parent).unwrap();
+    git(&["init", "--initial-branch=main"], Some(&parent)).unwrap();
+    let one = ws(&parent.join("one"));
+    write(&one, "file", "content");
+
+    let url = Path::new("../../remote.git");
+    assert_configures(&one.root, url, "main");
+    assert_eq!(
+        sync_settings(&one.root),
+        expected_settings(url, "main", "true")
+    );
+    assert_eq!(sync_settings(&parent), [None, None, None]);
+    assert_eq!(git(&["show", "main:file"], Some(&repo)).unwrap(), "content");
+}
+
+#[test]
+fn configure_applies_git_settings_selected_by_the_origin_url() {
+    let tmp = DownloadDir::new("root-configure-include").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let one = ws(&tmp.path().join("one"));
+    write(&one, "file", "content");
+    let included = tmp.path().join("work.gitconfig");
+    fs::write(
+        &included,
+        format!(
+            "[url \"{}/\"]\n\tinsteadOf = work://\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+    let global = tmp.path().join("global.gitconfig");
+    fs::write(
+        &global,
+        format!(
+            "[includeIf \"hasconfig:remote.*.url:work://**\"]\n\tpath = {}\n",
+            included.display()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_skills"))
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .arg("--root")
+        .arg(&one.root)
+        .args(["sync", "configure", "work://remote.git"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        sync_settings(&one.root),
+        expected_settings(Path::new("work://remote.git"), "main", "true")
+    );
+    assert_eq!(git(&["show", "main:file"], Some(&repo)).unwrap(), "content");
+}
+
+#[test]
+fn configure_refused_by_the_remote_keeps_the_backup_commit_but_no_settings() {
+    let tmp = DownloadDir::new("root-configure-push").unwrap();
+    let closed = tmp.path().join("closed.git");
+    remote(&closed);
+    reject_pushes(&closed);
+    let one = ws(&tmp.path().join("one"));
+    write(
+        &one,
+        "a/SKILL.md",
+        "---\nname: a\ndescription: sample\n---\nBody",
+    );
+
+    let error = configure_error(&one.root, &closed, "main");
+    assert!(error.contains("pushes are closed"), "{error}");
+    assert!(error.contains("backup settings"), "{error}");
+    assert_eq!(sync_settings(&one.root), [None, None, None]);
+    assert!(git(&["remote"], Some(&one.root)).unwrap().trim().is_empty());
+    assert!(
+        git(&["show", "HEAD:a/SKILL.md"], Some(&one.root))
+            .unwrap()
+            .contains("Body")
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_skills"))
+        .arg("--root")
+        .arg(&one.root)
+        .args(["tag", "add", "a", "sample"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(!stderr.contains("Root backup pending"), "{stderr}");
+
+    let open = tmp.path().join("open.git");
+    remote(&open);
+    assert_configures(&one.root, &open, "main");
+    assert_eq!(
+        sync_settings(&one.root),
+        expected_settings(&open, "main", "true")
+    );
+    assert_eq!(
+        head(&one),
+        git(&["rev-parse", "main"], Some(&open)).unwrap()
+    );
+}
+
+#[test]
+fn configure_blocked_by_a_local_file_can_be_repeated_after_removing_it() {
+    let tmp = DownloadDir::new("root-configure-checkout").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let one = ws(&tmp.path().join("one"));
+    write(&one, "shared", "remote");
+    assert_configures(&one.root, &repo, "main");
+
+    let two = ws(&tmp.path().join("two"));
+    write(&two, "shared", "local");
+    let error = configure_error(&two.root, &repo, "main");
+    assert!(error.contains("shared"), "{error}");
+    assert_eq!(sync_settings(&two.root), [None, None, None]);
+    assert_eq!(
+        fs::read_to_string(two.root.join("shared")).unwrap(),
+        "local"
+    );
+
+    fs::remove_file(two.root.join("shared")).unwrap();
+    assert_configures(&two.root, &repo, "main");
+    assert_eq!(
+        fs::read_to_string(two.root.join("shared")).unwrap(),
+        "remote"
+    );
+}
+
+#[test]
+fn failed_configure_keeps_the_settings_of_a_configured_root() {
+    let tmp = DownloadDir::new("root-configure-again").unwrap();
+    let repo = tmp.path().join("remote.git");
+    remote(&repo);
+    let one = ws(&tmp.path().join("one"));
+    write(&one, "file", "first");
+    assert_configures(&one.root, &repo, "main");
+    git(&["branch", "other", "main"], Some(&repo)).unwrap();
+    let enabled = expected_settings(&repo, "main", "true");
+
+    let another = tmp.path().join("another.git");
+    remote(&another);
+    let error = configure_error(&one.root, &another, "main");
+    assert!(error.contains("origin already points"), "{error}");
+    assert_eq!(sync_settings(&one.root), enabled);
+
+    reject_pushes(&repo);
+    write(&one, "file", "second");
+    let error = configure_error(&one.root, &repo, "main");
+    assert!(error.contains("pushes are closed"), "{error}");
+    assert_eq!(sync_settings(&one.root), enabled);
+
+    git(&["checkout", "-b", "other"], Some(&one.root)).unwrap();
+    let error = configure_error(&one.root, &repo, "other");
+    assert!(error.contains("pushes are closed"), "{error}");
+    assert_eq!(sync_settings(&one.root), enabled);
+    git(&["checkout", "main"], Some(&one.root)).unwrap();
+
+    sync::disable(&one).unwrap();
+    let disabled = expected_settings(&repo, "main", "false");
+    let error = configure_error(&one.root, &repo, "main");
+    assert!(error.contains("pushes are closed"), "{error}");
+    assert_eq!(sync_settings(&one.root), disabled);
+    let offline = tmp.path().join("offline.git");
+    fs::rename(&repo, &offline).unwrap();
+    configure_error(&one.root, &repo, "main");
+    assert_eq!(sync_settings(&one.root), disabled);
+
+    fs::rename(&offline, &repo).unwrap();
+    fs::remove_file(repo.join("hooks/pre-receive")).unwrap();
+    assert_configures(&one.root, &repo, "main");
+    assert_eq!(sync_settings(&one.root), enabled);
+    assert_eq!(git(&["show", "main:file"], Some(&repo)).unwrap(), "second");
+}

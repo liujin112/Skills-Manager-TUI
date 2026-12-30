@@ -921,8 +921,8 @@ fn cmd_sync(ctx: &Ctx, command: SyncCommand, dry_run: bool) -> Result<()> {
     );
     match command {
         SyncCommand::Configure { url, branch } => {
-            sync::configure(&ctx.ws, &url, &branch)?;
-            let report = sync::run(&ctx.ws, Mode::Sync, false, &mut |s| eprintln!("{s}"))?;
+            let report =
+                sync::configure_and_sync(&ctx.ws, &url, &branch, &mut |s| eprintln!("{s}"))?;
             ctx.out(&report, || println!("Root auto-sync enabled: {report:?}"))
         }
         SyncCommand::Disable => {
