@@ -1,4 +1,4 @@
-//! Local ranking over metadata. English words and overlapping Chinese
+//! Local ranking over name, description, Library tags and note. English words and overlapping Chinese
 //! bigrams share a document-frequency weight. Explicit identifiers win.
 use super::{Index, Member, in_branch};
 use serde::Serialize;
@@ -105,9 +105,11 @@ impl Index {
             for member in &candidates {
                 let name = terms(&member.name);
                 let description = terms(&member.description);
+                let note = terms(&format!("{} {}", member.tags.join(" "), member.note));
                 let mut weights = vec![];
                 for term in &query {
-                    let weight = if name.contains(term) {
+                    // Tags and notes are written on purpose, so their words count like the name.
+                    let weight = if name.contains(term) || note.contains(term) {
                         3
                     } else if description.contains(term) {
                         1

@@ -141,28 +141,111 @@ pub fn replace(
     if let Some(text) = description {
         new.description = text.trim().into();
     }
-    new.validate()?;
-    let (from, to) = (directory(&ws.root, name)?, directory(&ws.root, new_name)?);
-    let _lock = ws.meta.lock()?;
+    let entry = fs::read_to_string(directory(&ws.root, name)?.join(skill::SKILL_FILE))?;
     ensure!(
-        fs::read_to_string(from.join(skill::SKILL_FILE))? == old.entry(),
+        entry == old.entry(),
         "the entry SKILL.md of {name} was edited by hand. Edit it directly"
     );
-    if from != to {
-        ensure!(!to.try_exists()?, "Router {new_name} already exists");
+    let text = new.entry();
+    swap(ws, &Some((old, entry)), &Some((new.clone(), text)))?;
+    Ok(new)
+}
+
+/// A Router as session undo keeps it: the definition with its entry text, or
+/// `None` while it does not exist.
+pub type State = Option<(Bundle, String)>;
+
+pub fn state(root: &Path, name: &str) -> Result<State> {
+    let dir = directory(root, name)?;
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    let bundle = Bundle::open(root, name)?;
+    let entry = fs::read_to_string(dir.join(skill::SKILL_FILE))?;
+    Ok(Some((bundle, entry)))
+}
+
+/// Whether the disk holds `this` side of a step whose other side is `other`.
+pub fn holds(root: &Path, this: &State, other: &State) -> Result<bool> {
+    let free = |side: &State| -> Result<bool> {
+        Ok(match side {
+            Some((b, _)) => !directory(root, &b.name)?.try_exists()?,
+            None => true,
+        })
+    };
+    Ok(match (this, other) {
+        (Some((b, _)), Some((o, _))) if b.name != o.name => {
+            state(root, &b.name)? == *this && free(other)?
+        }
+        (Some((b, _)), _) => state(root, &b.name)? == *this,
+        (None, _) => free(other)?,
+    })
+}
+
+fn write_files(dir: &Path, bundle: &Bundle, entry: &str) -> Result<()> {
+    publish(
+        &dir.join(MANIFEST),
+        toml::to_string_pretty(bundle)?.as_bytes(),
+    )?;
+    let file = dir.join(skill::SKILL_FILE);
+    if fs::read_to_string(&file).ok().as_deref() != Some(entry) {
+        publish(&file, entry.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Move a Router from `expect` to `want`, both checked under the lock, so a
+/// change made elsewhere since is reported instead of overwritten. A failed
+/// rename is put back, leaving the manifest matching its directory.
+pub fn swap(ws: &Workspace, expect: &State, want: &State) -> Result<()> {
+    let root = &ws.root;
+    let _lock = ws.meta.lock()?;
+    ensure!(
+        holds(root, expect, want)?,
+        "the Router changed since, reopen it"
+    );
+    let from = match expect {
+        Some((old, _)) => Some(directory(root, &old.name)?),
+        None => None,
+    };
+    let Some((new, entry)) = want else {
+        if let (Some(dir), Some((old, _))) = (from, expect) {
+            fs::remove_dir_all(dir)?;
+            let _ = fs::remove_file(Bundle::cache_path(root, &old.name)?);
+        }
+        return Ok(());
+    };
+    new.validate()?;
+    let to = directory(root, &new.name)?;
+    if from.as_ref() != Some(&to) {
+        ensure!(!to.try_exists()?, "Router {} already exists", new.name);
         ensure!(
-            new.preview_index(&ws.root)?
+            new.preview_index(root)?
                 .members
                 .iter()
                 .all(|m| m.name != new.name),
-            "a member already declares the name {new_name}"
+            "a member already declares the name {}",
+            new.name
         );
-        fs::rename(&from, &to)?;
-        let _ = fs::remove_file(Bundle::cache_path(&ws.root, name)?);
     }
-    publish(&to.join(MANIFEST), toml::to_string_pretty(&new)?.as_bytes())?;
-    publish(&to.join(skill::SKILL_FILE), new.entry().as_bytes())?;
-    Ok(new)
+    match (from, expect) {
+        (Some(from), Some((old, old_entry))) => {
+            if from != to {
+                fs::rename(&from, &to)?;
+            }
+            if let Err(e) = write_files(&to, new, entry) {
+                if from != to && fs::rename(&to, &from).is_ok() {
+                    let _ = write_files(&from, old, old_entry);
+                }
+                return Err(e);
+            }
+            if from != to {
+                let _ = fs::remove_file(Bundle::cache_path(root, &old.name)?);
+            }
+        }
+        _ => new.stage(root, &to, entry)?,
+    }
+    Ok(())
 }
 
 pub fn in_branch(path: &str, branch: &str) -> bool {
@@ -231,7 +314,28 @@ impl Bundle {
         self.branches.values().flatten().cloned().collect()
     }
 
+    /// Subdirectories are kept until removed by name, members or not. Only
+    /// the root has no entry of its own while it is empty.
+    fn tidy(&mut self) {
+        self.branches
+            .retain(|path, keys| !path.is_empty() || !keys.is_empty());
+    }
+
+    /// Taking a subdirectory out leaves the one it was in, even when that
+    /// was only implied by the path.
+    fn keep_parent(&mut self, path: &str) {
+        if let Some((parent, _)) = path.rsplit_once('/')
+            && !self.branches.keys().any(|p| in_branch(p, parent))
+        {
+            self.branches.insert(parent.into(), BTreeSet::new());
+        }
+    }
+
+    /// An empty `keys` creates the subdirectory itself.
     pub fn add(&mut self, branch: &str, keys: &[String]) {
+        if branch.is_empty() && keys.is_empty() {
+            return;
+        }
         self.branches
             .entry(branch.into())
             .or_default()
@@ -248,11 +352,12 @@ impl Bundle {
             }
             ensure!(removed, "{key} is not in that selection");
         }
-        self.branches.retain(|_, keys| !keys.is_empty());
+        self.tidy();
         Ok(())
     }
 
-    /// Move keys from exactly `from` into `to`. Other placements stay.
+    /// Move keys from exactly `from` into `to`. Other placements stay, and so
+    /// does `from` when this empties it.
     pub fn move_keys(&mut self, from: &str, to: &str, keys: &[String]) -> Result<()> {
         self.remove(Some(from), keys)?;
         self.add(to, keys);
@@ -284,17 +389,27 @@ impl Bundle {
             };
             self.branches.entry(target).or_default().extend(keys);
         }
+        self.keep_parent(from);
+        self.tidy();
         Ok(())
     }
 
     /// Drop a subdirectory and everything below it; returns the placements removed.
     pub fn remove_branch(&mut self, branch: &str) -> Result<usize> {
         ensure!(!branch.is_empty(), "name the subdirectory to remove");
-        let before: usize = self.branches.values().map(BTreeSet::len).sum();
-        self.branches.retain(|path, _| !in_branch(path, branch));
-        let after: usize = self.branches.values().map(BTreeSet::len).sum();
-        ensure!(before != after, "no such subdirectory: {branch}");
-        Ok(before - after)
+        let before = self.branches.len();
+        let mut placements = 0;
+        self.branches.retain(|path, keys| {
+            let drop = in_branch(path, branch);
+            placements += usize::from(drop) * keys.len();
+            !drop
+        });
+        ensure!(
+            before != self.branches.len(),
+            "no such subdirectory: {branch}"
+        );
+        self.keep_parent(branch);
+        Ok(placements)
     }
 
     fn entry(&self) -> String {
@@ -318,6 +433,24 @@ Run these commands in the directory containing this entry. Pass task text and ke
 "#,
             self.description.trim()
         )
+    }
+
+    /// Build the whole directory aside, then move it into place.
+    fn stage(&self, root: &Path, dir: &Path, entry: &str) -> Result<()> {
+        checked(root, &[paths::META_DIR, ".staging"])?;
+        let stage = ops::fresh_staging(root, "bundle")?;
+        fs::create_dir(&stage)?;
+        let result = (|| -> Result<()> {
+            fs::write(stage.join(MANIFEST), toml::to_string_pretty(self)?)?;
+            fs::write(stage.join(skill::SKILL_FILE), entry)?;
+            fs::create_dir_all(dir.parent().unwrap())?;
+            fs::rename(&stage, dir)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(stage);
+        }
+        result
     }
 
     /// Compare with the preview before writing. Membership edits replace only
@@ -352,20 +485,7 @@ Run these commands in the directory containing this entry. Pass task text and ke
         );
         let data = toml::to_string_pretty(self)?;
         if previous.is_none() {
-            checked(&ws.root, &[paths::META_DIR, ".staging"])?;
-            let stage = ops::fresh_staging(&ws.root, "bundle")?;
-            fs::create_dir(&stage)?;
-            let result = (|| -> Result<()> {
-                fs::write(stage.join(MANIFEST), data)?;
-                fs::write(stage.join(skill::SKILL_FILE), self.entry())?;
-                fs::create_dir_all(dir.parent().unwrap())?;
-                fs::rename(&stage, &dir)?;
-                Ok(())
-            })();
-            if result.is_err() {
-                let _ = fs::remove_dir_all(stage);
-            }
-            result?;
+            self.stage(&ws.root, &dir, &self.entry())?;
         } else if previous != Some(self) {
             publish(&dir.join(MANIFEST), data.as_bytes())?;
         }
@@ -386,7 +506,7 @@ pub(crate) fn change_key(ws: &Workspace, old: &str, new: Option<&str>) -> Result
             }
         }
         if bundle != previous {
-            bundle.branches.retain(|_, keys| !keys.is_empty());
+            bundle.tidy();
             bundle.save(ws, Some(&previous))?;
         }
     }

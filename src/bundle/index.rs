@@ -1,7 +1,7 @@
 //! Check file identities for this bundle alone. Cache misses read up to the
 //! closing frontmatter delimiter. Only an explicit load reads a body.
 use super::{Bundle, checked, in_branch};
-use crate::{ops, paths, read_cache::Identity, skill};
+use crate::{meta::MetaStore, ops, paths, read_cache::Identity, skill};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +18,12 @@ pub struct Member {
     pub branches: BTreeSet<String>,
     pub name: String,
     pub description: String,
+    /// The Library tags and note. Matching reads them, so they can carry
+    /// search words the description lacks, such as terms in another language.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
     pub path: PathBuf,
 }
 
@@ -142,6 +148,22 @@ impl Bundle {
         let mut result = Index::default();
         let mut cache = Cache::new();
         let mut by_path = BTreeMap::<PathBuf, Member>::new();
+        // Tags and notes change without touching SKILL.md, so they stay out
+        // of the cache. Each metadata document is parsed once per build.
+        let tags = crate::config::Config::load(root).map(|config| config.tags);
+        let tags = tags.unwrap_or_default();
+        let store = MetaStore::new(root);
+        let mut documents = BTreeMap::new();
+        let mut note = |key: &str| {
+            let path = store.path(key);
+            documents
+                .entry(path.clone())
+                .or_insert_with(|| MetaStore::read_value(&path).ok())
+                .as_ref()
+                .and_then(|doc| MetaStore::decode_skill(&doc.value, key).ok().flatten())
+                .and_then(|meta| meta.note)
+                .unwrap_or_default()
+        };
         for (branch, keys) in &self.branches {
             for key in keys {
                 let path = match source(root, key) {
@@ -169,6 +191,12 @@ impl Bundle {
                                 branches: BTreeSet::from([branch.clone()]),
                                 name: data.name.clone(),
                                 description: data.description.clone(),
+                                tags: tags
+                                    .iter()
+                                    .filter(|tag| tag.skills.contains(key))
+                                    .map(|tag| tag.name.clone())
+                                    .collect(),
+                                note: note(key),
                                 path,
                             },
                         );

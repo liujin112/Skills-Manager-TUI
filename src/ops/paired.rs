@@ -93,6 +93,22 @@ pub fn installed(ws: &Workspace, name: &str, project: Option<&Path>) -> Result<V
         .collect())
 }
 
+/// Global links plus the ones in the project this session looks at. Links in
+/// other projects are not tracked.
+pub fn linked(ws: &Workspace, name: &str) -> Vec<PathBuf> {
+    let project = ws
+        .inventory_project
+        .clone()
+        .or_else(|| ws.project.clone())
+        .or_else(|| std::env::current_dir().ok());
+    let mut links = installed(ws, name, None).unwrap_or_default();
+    if let Some(dir) = project {
+        links.extend(installed(ws, name, Some(&dir)).unwrap_or_default());
+    }
+    links.dedup();
+    links
+}
+
 pub fn plan(
     ws: &Workspace,
     selection: Selection,

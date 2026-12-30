@@ -63,7 +63,10 @@ pub enum Command {
         #[command(flatten)]
         members: Members,
     },
-    /// Remove keys from every subdirectory, or just the exact --branch
+    /// Create an empty subdirectory, e.g. docs/review
+    Mkdir { name: String, path: String },
+    /// Remove keys from every subdirectory, or just the exact --branch.
+    /// A subdirectory stays when its last member leaves
     Remove {
         name: String,
         #[arg(required_unless_present = "all")]
@@ -147,6 +150,7 @@ impl Command {
         match self {
             Self::Create { .. }
             | Self::Add { .. }
+            | Self::Mkdir { .. }
             | Self::Remove { .. }
             | Self::Move { .. }
             | Self::Rename { .. }
@@ -259,6 +263,17 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<()> {
             let old = Bundle::open(root, &name)?;
             let mut bundle = old.clone();
             bundle.add(&branch, &keys);
+            save(bundle, Some(&old))
+        }
+        Command::Mkdir { name, path } => {
+            let path = path.trim_matches('/');
+            let old = Bundle::open(root, &name)?;
+            ensure!(
+                !path.is_empty() && !old.branches.keys().any(|p| bundle::in_branch(p, path)),
+                "subdirectory {path:?} already exists or is not a path like docs/review"
+            );
+            let mut bundle = old.clone();
+            bundle.add(path, &[]);
             save(bundle, Some(&old))
         }
         Command::Remove {

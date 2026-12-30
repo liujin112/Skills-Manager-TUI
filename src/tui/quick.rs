@@ -249,12 +249,16 @@ impl DeployPicker {
             bundle.add(branch, &self.keys);
             lines.extend(self.keys.iter().map(|key| format!("+ {key}")));
         }
-        let mut modal = Modal::confirm_write(
+        let mut modal = Modal::confirm_meta(
             " Router membership ".into(),
             lines,
             Box::new(move |ws| {
-                let index = bundle.save(ws, previous.as_ref())?;
-                Ok(format!("{} · {} members", bundle.name, index.members.len()))
+                let name = bundle.name.clone();
+                let from = previous.is_some().then_some(name.as_str());
+                skills::history::router_edit(ws, from, Some(&name), |ws| {
+                    let index = bundle.save(ws, previous.as_ref())?;
+                    Ok(format!("{} · {} members", bundle.name, index.members.len()))
+                })
             }),
         );
         if remove.is_some() {

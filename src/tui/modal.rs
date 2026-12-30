@@ -2471,7 +2471,7 @@ Router
   c                 create a Router; it may start empty
   Enter / Right     open the Router, a subdirectory, or read a member's SKILL.md
   e                 pick skills for the open location in a searchable multi-select list
-  n                 new subdirectory such as docs/review, then pick its skills
+  n                 new empty subdirectory such as docs/review; it stays until removed
   Space / m         mark members; v and x then act on all marked
   v                 move members to another subdirectory; on a subdirectory, move or rename it
   x                 remove the member or subdirectory; on the Router list, delete the Router
@@ -2480,6 +2480,7 @@ Router
   b                 deploy or undeploy the entry, Global or Local
   d  r              edit the description / rename (undeploy first; both rewrite the entry)
   Left / Esc        clear results or marks, then parent subdirectory, list, tab strip
+  Ctrl-Z  Ctrl-Y    undo / redo a Router edit while nothing else has changed it since
   v  arrows  y      mark, extend the selection and copy it. Without a mark, copy everything
   Y  p              copy full Markdown / file path
   o  s              send via OSC 52 (check paste) / save privately to a temporary file

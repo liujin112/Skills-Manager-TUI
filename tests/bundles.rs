@@ -615,3 +615,105 @@ fn one_router_kind_grows_subdirectories_moves_renames_and_keeps_old_trees() {
     f.ok(&["router", "delete", "office", "--yes"]);
     assert!(!f.library.join(".skills-meta/bundles/office").exists());
 }
+
+#[test]
+fn empty_subdirectories_persist_until_removed_and_tags_add_search_words() {
+    let f = Fixture::new();
+    f.write("asr", "video-asr", "Transcribe speech in a video", "alpha");
+    f.write("fetch", "fetch", "Download files by contract_id", "beta");
+    f.ok(&["router", "create", "kit", "-d", "Video work"]);
+
+    // Created on their own, several levels deep, and still there on reopen.
+    f.ok(&["router", "mkdir", "kit", "media/audio"]);
+    f.ok(&["router", "mkdir", "kit", "drafts"]);
+    f.fail(&["router", "mkdir", "kit", "media"]);
+    f.fail(&["router", "mkdir", "kit", "../x"]);
+    let branches = |path: &str| f.ok(&["router", "branches", "kit", "--dir", path]);
+    assert_eq!(branches(""), serde_json::json!({"drafts": 0, "media": 0}));
+    assert_eq!(branches("media"), serde_json::json!({"media/audio": 0}));
+
+    // The last member leaving, by move or by removal, keeps the subdirectory.
+    f.ok(&[
+        "router",
+        "add",
+        "kit",
+        "asr",
+        "fetch",
+        "--dir",
+        "media/audio",
+    ]);
+    f.ok(&[
+        "router",
+        "move",
+        "kit",
+        "asr",
+        "--dir",
+        "media/audio",
+        "--to",
+        "drafts",
+    ]);
+    f.ok(&["router", "remove", "kit", "fetch"]);
+    assert_eq!(branches("media"), serde_json::json!({"media/audio": 0}));
+    f.ok(&["router", "remove", "kit", "asr", "--dir", "drafts"]);
+    assert_eq!(branches(""), serde_json::json!({"drafts": 0, "media": 0}));
+
+    // Empty ones rename, move and go like any other; deleting a skill keeps them.
+    f.ok(&[
+        "router",
+        "move",
+        "kit",
+        "--dir",
+        "drafts",
+        "--to",
+        "media/notes",
+    ]);
+    f.ok(&["router", "add", "kit", "asr", "--dir", "media/notes"]);
+    f.ok(&["remove", "asr", "--yes"]);
+    assert_eq!(
+        branches("media"),
+        serde_json::json!({"media/audio": 0, "media/notes": 0})
+    );
+    f.ok(&["router", "remove", "kit", "--dir", "media/audio", "--all"]);
+    assert_eq!(branches("media"), serde_json::json!({"media/notes": 0}));
+    // Taking the only child out leaves the parent, which the path implied.
+    f.ok(&[
+        "router",
+        "move",
+        "kit",
+        "--dir",
+        "media/notes",
+        "--to",
+        "notes",
+    ]);
+    assert_eq!(branches(""), serde_json::json!({"media": 0, "notes": 0}));
+    f.ok(&["router", "remove", "kit", "--dir", "notes", "--all"]);
+    f.ok(&["router", "remove", "kit", "--dir", "media", "--all"]);
+    assert_eq!(branches(""), serde_json::json!({}));
+    let manifest = f.library.join(".skills-meta/bundles/kit/members.toml");
+    assert!(!fs::read_to_string(&manifest).unwrap().contains("media"));
+
+    // A manifest written before empty subdirectories existed reads unchanged.
+    fs::write(
+        &manifest,
+        "name = \"kit\"\nkind = \"tree\"\ndescription = \"Video work\"\n\n[branches]\n\"old/place\" = [\"fetch\"]\n",
+    )
+    .unwrap();
+    assert_eq!(branches("old"), serde_json::json!({"old/place": 1}));
+
+    // Words the description lacks come from Library tags (or a note).
+    f.write("asr", "video-asr", "Transcribe speech in a video", "alpha");
+    f.ok(&["router", "add", "kit", "asr"]);
+    let status = |task: &str| f.ok(&["router", "find", "kit", task])["status"].clone();
+    assert_eq!(status("转写字幕"), "no-match");
+    assert_eq!(status("按合同号下载"), "no-match");
+    f.ok(&["tag", "add", "asr", "转写字幕", "语音识别"]);
+    f.ok(&["tag", "add", "fetch", "合同号下载"]);
+    assert_eq!(
+        f.ok(&["router", "find", "kit", "帮我转写字幕"])["hits"][0]["key"],
+        "asr"
+    );
+    assert_eq!(
+        f.ok(&["router", "find", "kit", "按合同号下载"])["hits"][0]["key"],
+        "fetch"
+    );
+}

@@ -143,6 +143,7 @@ Renaming a tag or preset to an existing name fails; `--merge` combines the skill
 skills router list
 skills router create NAME -d DESCRIPTION [KEY...] [--preset PRESET]... [--branch PATH]
 skills router add NAME [KEY...] [--preset PRESET]... [--branch PATH]
+skills router mkdir NAME PATH
 skills router remove NAME KEY... [--branch PATH]
 skills router remove NAME --branch PATH --all
 skills router move NAME KEY... [--branch FROM] --to TO
@@ -159,7 +160,7 @@ skills router deploy NAME [--dry-run]
 skills router undeploy NAME [--dry-run]
 ```
 
-A Router starts flat and may be created empty. `--branch PATH`, also spelled `--dir PATH`, names a slash-separated subdirectory such as `docs/review`; omit it for the root. A subdirectory exists while it has members. `move` with keys takes them from exactly `--branch` and puts them in `--to`; without keys it moves that whole subdirectory, merging into a destination that exists, and `--to ""` is the root. `remove` without `--branch` drops the key from every subdirectory; `--all` removes one subdirectory and everything below it. `rename` and `delete` fail while the entry is linked in the Global pair or the current project: undeploy first. `rename` and `describe` regenerate the entry `SKILL.md` and fail if it was edited by hand. `delete` needs `--yes` and leaves the members in the Library. A preset expands to its current keys once.
+A Router starts flat and may be created empty. `--branch PATH`, also spelled `--dir PATH`, names a slash-separated subdirectory such as `docs/review`; omit it for the root. `mkdir` creates an empty subdirectory, and a subdirectory stays when its last member is moved or removed. `move` with keys takes them from exactly `--branch` and puts them in `--to`; without keys it moves that whole subdirectory, merging into a destination that exists, and `--to ""` is the root. `remove` without `--branch` drops the key from every subdirectory; `--all` removes one subdirectory and everything below it, members or not. `rename` and `delete` fail while the entry is linked in the Global pair or the current project: undeploy first. `rename` and `describe` regenerate the entry `SKILL.md` and fail if it was edited by hand. `delete` needs `--yes` and leaves the members in the Library. A preset expands to its current keys once. `find` matches the task against each member's name and description, and against its Library tags and note; when a task is phrased in words the description lacks, such as another language, add them with `skills tag add KEY WORD...`. The CLI has no undo; `Ctrl+Z` on the TUI Router tab takes back Router edits made in that session.
 
 Pre-release builds took a kind: `skills bundle create router|tree NAME ...`. That form still works, and a manifest with `kind = "tree"` behaves as a Router with subdirectories.
 

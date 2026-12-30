@@ -26,6 +26,7 @@ use ratatui::{
 };
 use skills::{
     bundle::{self, Bundle, Index, Kind, in_branch},
+    history,
     ops::paired,
     paths,
     reconcile::DeployState,
@@ -190,7 +191,7 @@ impl RouterView {
                 self.by_key.insert(alias.clone(), i);
             }
         }
-        // A subdirectory lasts only while something is in it.
+        // The subdirectory may have been removed or moved since.
         while !Self::exists(&bundle, &self.branch) {
             self.branch = self
                 .branch
@@ -313,11 +314,13 @@ impl RouterView {
         let Some(old) = self.selected().cloned() else {
             return vec![Action::Error("Select a Router first".into())];
         };
-        vec![Action::Write(Box::new(move |ws| {
-            let mut bundle = old.clone();
-            change(&mut bundle)?;
-            bundle.save(ws, Some(&old))?;
-            Ok(done)
+        vec![Action::WriteMeta(Box::new(move |ws| {
+            history::router_edit(ws, Some(&old.name), Some(&old.name), |ws| {
+                let mut bundle = old.clone();
+                change(&mut bundle)?;
+                bundle.save(ws, Some(&old))?;
+                Ok(done)
+            })
         }))]
     }
 
@@ -348,12 +351,14 @@ impl RouterView {
                 self.pending = Some(name.clone());
                 self.focus = SplitFocus::Members;
                 self.filter.input.clear();
-                vec![Action::Write(Box::new(move |ws| {
-                    bundle.save(ws, None)?;
-                    Ok(format!(
-                        "Created Router {} · press e to add skills",
-                        bundle.name
-                    ))
+                vec![Action::WriteMeta(Box::new(move |ws| {
+                    history::router_edit(ws, None, Some(&bundle.name), |ws| {
+                        bundle.save(ws, None)?;
+                        Ok(format!(
+                            "Created Router {} · press e to add skills",
+                            bundle.name
+                        ))
+                    })
                 }))]
             }
             Ask::Rename(name) => {
@@ -362,42 +367,40 @@ impl RouterView {
                     vec![]
                 } else {
                     self.pending = Some(new.clone());
-                    vec![Action::Write(Box::new(move |ws| {
-                        bundle::replace(ws, &old, &new, None)?;
-                        Ok(format!("Renamed {old} to {new}"))
+                    vec![Action::WriteMeta(Box::new(move |ws| {
+                        history::router_edit(ws, Some(&old), Some(&new), |ws| {
+                            bundle::replace(ws, &old, &new, None)?;
+                            Ok(format!("Renamed {old} to {new}"))
+                        })
                     }))]
                 }
             }
             Ask::Describe(name) => {
                 ensure!(!value.is_empty(), "Enter a one-line description");
                 let name = name.clone();
-                vec![Action::Write(Box::new(move |ws| {
-                    bundle::replace(ws, &name, &name, Some(&value))?;
-                    Ok(format!("Updated {name}"))
+                vec![Action::WriteMeta(Box::new(move |ws| {
+                    history::router_edit(ws, Some(&name), Some(&name), |ws| {
+                        bundle::replace(ws, &name, &name, Some(&value))?;
+                        Ok(format!("Updated {name}"))
+                    })
                 }))]
             }
             Ask::NewDir => {
                 ensure!(!value.is_empty(), "Enter a path like docs/review");
-                let bundle = self.selected().cloned();
-                let Some(mut probe) = bundle else {
-                    return Ok(vec![]);
-                };
                 let path = if self.branch.is_empty() {
                     value
                 } else {
                     format!("{}/{value}", self.branch)
                 };
-                // Validate the path now; the picker would only report it on save.
-                let members = probe.branches.get(&path).cloned().unwrap_or_default();
-                probe.add(&path, &[]);
-                probe.validate()?;
-                self.ask = None;
-                return Ok(vec![Action::OpenModal(Box::new(Modal::router_members(
-                    &probe.name,
-                    &path,
-                    members,
-                    ctx,
-                )))]);
+                let done = format!("Created /{path} · open it and press e to add skills");
+                self.edit(done, move |b| {
+                    ensure!(
+                        !b.branches.keys().any(|p| in_branch(p, &path)),
+                        "/{path} already exists"
+                    );
+                    b.add(&path, &[]);
+                    Ok(())
+                })
             }
             Ask::MoveKeys(keys) => {
                 let (from, to, keys) = (self.branch.clone(), value, keys.clone());
@@ -551,7 +554,7 @@ impl RouterView {
                     paths::contract_tilde(link)
                 ))];
             }
-            let modal = Modal::confirm_write(
+            let modal = Modal::confirm_meta(
                 " Delete Router ".into(),
                 vec![
                     format!("Delete Router {name} with its entry and index."),
@@ -562,8 +565,10 @@ impl RouterView {
                     "Links in other projects are not tracked. Undeploy them there first.".into(),
                 ],
                 Box::new(move |ws| {
-                    bundle::delete(ws, &name)?;
-                    Ok(format!("Deleted Router {name}"))
+                    history::router_edit(ws, Some(&name), None, |ws| {
+                        bundle::delete(ws, &name)?;
+                        Ok(format!("Deleted Router {name}"))
+                    })
                 }),
             )
             .destructive("Delete");
@@ -609,12 +614,14 @@ impl RouterView {
             }
         }
         lines.push("The skills stay in the Library and keep their own deployments.".into());
-        let modal = Modal::confirm_write(
+        let modal = Modal::confirm_meta(
             title.into(),
             lines,
             Box::new(move |ws| {
-                next.save(ws, Some(&old))?;
-                Ok(done)
+                history::router_edit(ws, Some(&old.name), Some(&old.name), |ws| {
+                    next.save(ws, Some(&old))?;
+                    Ok(done)
+                })
             }),
         )
         .destructive("Remove");
@@ -1524,8 +1531,28 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|f| view.draw(f, f.area(), &ctx)).unwrap();
         }
-        // Esc walks back out: filter, then the list, then the tab strip.
         view.handle_key(key(KeyCode::Esc), &ctx);
+
+        // `n` saves an empty subdirectory as one undoable step; it can be opened.
+        view.handle_key(key(KeyCode::Char('n')), &ctx);
+        for ch in "later/deep".chars() {
+            view.handle_key(key(KeyCode::Char(ch)), &ctx);
+        }
+        let mut actions = view.handle_key(key(KeyCode::Enter), &ctx);
+        let Some(Action::WriteMeta(write)) = actions.pop() else {
+            panic!("expected one undoable write");
+        };
+        let (_, intent) = write(ctx.ws).unwrap();
+        assert!(matches!(intent, Some(history::Intent::Router { .. })));
+        view.refresh(&ctx);
+        assert!(view.rows.contains(&Row::Dir("later".into(), 0)));
+        view.branch = "later/deep".into();
+        view.refresh(&ctx);
+        assert_eq!(view.rows, [Row::Up]);
+        view.branch.clear();
+        view.refresh(&ctx);
+
+        // Esc walks back out: the list, then the tab strip.
         view.handle_key(key(KeyCode::Esc), &ctx);
         assert_eq!(view.focus, SplitFocus::Groups);
         assert!(matches!(

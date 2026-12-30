@@ -725,20 +725,17 @@ impl SearchView {
             let keys = self.checked.union(&self.picker_original).cloned().collect();
             return vec![Action::BatchMeta(
                 Box::new(move |ws| {
-                    let old = skills::bundle::Bundle::open(&ws.root, &name)?;
-                    let mut bundle = old.clone();
-                    // A key someone else already removed is not an error here.
-                    for key in removed {
-                        let _ = bundle.remove(Some(&branch), &[key]);
-                    }
-                    if !added.is_empty() {
+                    skills::history::router_edit(ws, Some(&name), Some(&name), |ws| {
+                        let old = skills::bundle::Bundle::open(&ws.root, &name)?;
+                        let mut bundle = old.clone();
+                        // A key someone else already removed is not an error here.
+                        for key in removed {
+                            let _ = bundle.remove(Some(&branch), &[key]);
+                        }
                         bundle.add(&branch, &added);
-                    }
-                    let index = bundle.save(ws, Some(&old))?;
-                    Ok((
-                        format!("Router {name} · {} members", index.members.len()),
-                        None,
-                    ))
+                        let index = bundle.save(ws, Some(&old))?;
+                        Ok(format!("Router {name} · {} members", index.members.len()))
+                    })
                 }),
                 keys,
             )];

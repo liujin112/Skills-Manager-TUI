@@ -112,7 +112,7 @@ Write skills into the Library, never into an agent directory.
 
 ## Routers
 
-Each Router is the directory `.skills-meta/bundles/NAME`. Keep its generated `SKILL.md` and `members.toml` together. Use `skills router` (the same command as `skills bundle`) to edit membership, rename or delete it. Only Library keys and subdirectory paths identify members; `[branches]` in the manifest maps each path, `""` for the root, to its keys. `kind` is `router`, or `tree` for one made by a pre-release build, and both behave the same. Their resources stay beside the original `SKILL.md`. After a source edit or update, `find` and `show` check identities and reread changed headers. `refresh` forces a rebuild. After a manual move, add the new key and remove the old one. Exclude `.skills-meta/.bundle-cache` from any manual Git backup, as it contains resolved local paths.
+Each Router is the directory `.skills-meta/bundles/NAME`. Keep its generated `SKILL.md` and `members.toml` together. Use `skills router` (the same command as `skills bundle`) to edit membership, rename or delete it. Only Library keys and subdirectory paths identify members; `[branches]` in the manifest maps each path, `""` for the root, to its keys; an empty list is an empty subdirectory. `kind` is `router`, or `tree` for one made by a pre-release build, and both behave the same. Their resources stay beside the original `SKILL.md`. After a source edit or update, `find` and `show` check identities and reread changed headers. `refresh` forces a rebuild. After a manual move, add the new key and remove the old one. Exclude `.skills-meta/.bundle-cache` from any manual Git backup, as it contains resolved local paths.
 
 ## Git backup
 
