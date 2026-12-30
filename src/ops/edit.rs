@@ -137,14 +137,18 @@ pub fn tag_delete(ws: &Workspace, tag: &str) -> Result<usize> {
     Ok(count)
 }
 
-pub fn note_set(ws: &Workspace, key: &str, note: Option<&str>) -> Result<SkillMeta> {
-    let mut meta = load_or_init(ws, key)?;
+pub fn note_metadata(ws: &Workspace, key: &str) -> Result<SkillMeta> {
+    let meta = load_or_init(ws, key)?;
     anyhow::ensure!(
         meta.source
             .as_ref()
             .is_some_and(crate::meta::Source::is_remote),
         "Local skills do not store notes"
     );
+    Ok(meta)
+}
+pub fn note_set(ws: &Workspace, key: &str, note: Option<&str>) -> Result<SkillMeta> {
+    let mut meta = note_metadata(ws, key)?;
     meta.note = note
         .map(|s| s.trim_end().to_string())
         .filter(|s| !s.is_empty());
@@ -333,6 +337,16 @@ pub fn remove_repository(ws: &Workspace, alias: &str) -> Result<RepositoryRemove
         );
     }
 
+    if storage.is_dir() {
+        for entry in storage.read_dir()? {
+            let path = entry?.path();
+            anyhow::ensure!(
+                summary.keys.iter().any(|k| current.skill_path(k) == path),
+                "unmanaged entry {}; move it before removing this source",
+                path.display()
+            );
+        }
+    }
     for key in &summary.keys {
         remove_preserving_deployments(&current, &snap, key, false)
             .with_context(|| format!("removing source {alias} skill {key}"))?;

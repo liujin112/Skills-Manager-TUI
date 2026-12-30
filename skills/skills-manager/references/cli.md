@@ -31,7 +31,7 @@ skills status                  # alias: rescan
 | `repo:ALIAS` | Exact storage alias, source display name, or source URL (not a substring) |
 | `untagged` | Skills with no tag |
 
-Repeated `tag:`, `preset:`, and `agent:` filters must all match; repeated `status:`, `source:`, and `repo:` filters match any one; different kinds combine with AND. Quote a multi-word value inside the query, `skills list 'tag:"team tools"'`; the `-t` flag does not preserve that quoting, so use the query form for multi-word tags.
+Repeated `tag:`, `preset:`, and `agent:` filters must all match; repeated `status:`, `source:`, and `repo:` filters match any one; different kinds combine with AND. Quote a multi-word value inside the query, `skills list 'tag:"team tools"'` or use `skills list -t "team tools"`.
 
 JSON shapes:
 
@@ -112,7 +112,7 @@ skills check [KEY] [--all] [--repo ALIAS]
 skills update [KEY] [--all] [--repo ALIAS] [--take local|upstream] [--force] [--dry-run]
 ```
 
-Give one of `KEY`, `--all`, or `--repo ALIAS`. `--repo` cannot be combined with the other two; if both `KEY` and `--all` are given, `--all` wins.
+Give one of `KEY`, `--all`, or `--repo ALIAS`. These three selectors are mutually exclusive.
 
 `check` compares recorded revisions with upstream and changes nothing; with `--all`, per-skill failures land in the JSON `errors` array and the command still exits 0. `update` on a `modified` skill reports `needs-resolution` unless you choose a side: `--take local` keeps the local files unchanged (still `modified`), `--take upstream` (alias `--force`) replaces the whole directory with upstream and records a new baseline. There is no per-file merge. Batch updates continue past failures and exit 1 if any item failed.
 
