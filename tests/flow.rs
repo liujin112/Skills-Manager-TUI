@@ -1495,3 +1495,25 @@ fn rename_preserves_other_owner_and_remove_finds_stale_name() {
     edit::remove(&ws, &ws.scan().unwrap(), "first", false).unwrap();
     assert!(!f.agent_a.join("first").is_symlink());
 }
+
+#[test]
+fn adopt_validates_namespace_and_keeps_declared_link() {
+    let f = Fixture::new("adopt-local");
+    let ws = f.ws();
+    let source = f.agent_a.join("old");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: item\ndescription: ok\n---\n",
+    )
+    .unwrap();
+    assert!(install::adopt(&ws, &source, Some("repos/alias/item")).is_err());
+    let key = install::adopt(&ws, &source, Some("local/group/item")).unwrap();
+    assert_eq!(
+        f.agent_a.join("item").canonicalize().unwrap(),
+        f.root.join(&key)
+    );
+    assert!(install::adopt(&ws, &f.root.join(&key), None).is_err());
+    assert!(install::adopt(&ws, &f.agent_a.join("item"), None).is_err());
+    assert!(f.root.join(&key).is_dir());
+}

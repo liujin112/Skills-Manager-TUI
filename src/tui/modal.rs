@@ -503,9 +503,7 @@ impl Modal {
     }
 
     /// Adopt an agent-owned directory into the library and leave a link at its
-    /// original location. `install::adopt` creates the library metadata/baseline.
-    /// Session undo does not cover adoption: restoring the original directory
-    /// and metadata requires a reverse plan that this action does not record.
+    /// declared name. The local skill has no baseline or session undo.
     pub fn adopt(agent: &str, name: &str, path: PathBuf) -> Self {
         let a = agent.to_string();
         Self::confirm_write(
@@ -513,11 +511,16 @@ impl Modal {
             vec![
                 format!("Adopt \"{name}\" from {agent} into the skills root?"),
                 format!("Its directory moves into the root; {agent} keeps a link to it there."),
-                "Metadata is created with the content as it stands for its baseline.".into(),
                 "Undo does not cover this.".into(),
             ],
             Box::new(move |ws| {
-                install::adopt(ws, &path, None).map(|k| format!("adopted {k} from {a}"))
+                let mut scoped = ws.clone();
+                scoped.config.agents = vec![skills::config::AgentConfig {
+                    key: a.clone(),
+                    name: a.clone(),
+                    skills_dir: path.parent().expect("agent entry").display().to_string(),
+                }];
+                install::adopt(&scoped, &path, None).map(|k| format!("adopted {k} from {a}"))
             }),
         )
         .apply_label("Adopt")

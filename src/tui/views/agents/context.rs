@@ -56,8 +56,12 @@ impl AgentsView {
                     Command::Adopt,
                     "Adopt skill",
                     KeyCode::Char('a'),
-                    caps.adopt,
-                    "Entry is already known to the Library",
+                    caps.adopt
+                        && ctx
+                            .snap
+                            .agent(&self.scope)
+                            .is_some_and(|r| r.documents.contains_key(&row.name)),
+                    "Requires a readable unmanaged skill",
                     1,
                 ),
             ],

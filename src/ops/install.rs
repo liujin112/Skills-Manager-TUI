@@ -27,7 +27,10 @@ pub fn fetch(ws: &Workspace, r: &InstallRef) -> Result<Fetched> {
                 bail!("{} has no {SKILL_FILE}", path.display());
             }
             let work = fresh_staging(&ws.root, "local")?;
-            copy_dir(path, &work)?;
+            if let Err(error) = copy_dir(path, &work) {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err(error);
+            }
             Ok(Fetched {
                 skill_dir: work.clone(),
                 workdir: work,
@@ -126,13 +129,23 @@ pub fn install(ws: &Workspace, r: &InstallRef, name: Option<&str>) -> Result<Str
         .unwrap_or_else(|| default_name(r, &fetched));
     let result = (|| -> Result<String> {
         require_key(&key)?;
+        anyhow::ensure!(
+            r.is_remote() || crate::repository::alias_of(&key).is_none(),
+            "local installs cannot use repos/; use local/ instead"
+        );
         let dest = ws.skill_path(&key);
         if dest.exists() || crate::util::is_symlink(&dest) {
             bail!("{key} already exists in the skills root");
         }
         SkillDoc::load(&fetched.skill_dir).context("fetched skill is invalid")?;
         // Strip a nested .git when the skill is the repo root.
-        let _ = std::fs::remove_dir_all(fetched.skill_dir.join(".git"));
+        let git = fetched.skill_dir.join(".git");
+        if git.is_symlink() || git.is_file() {
+            std::fs::remove_file(git)?;
+        } else if git.try_exists()? {
+            std::fs::remove_dir_all(git)?;
+        }
+        std::fs::create_dir_all(dest.parent().context("missing destination parent")?)?;
         // Downloads may be on another filesystem. Publish only a complete
         // skill copied into the central root's staging area, never a partial
         // cross-filesystem copy directly into its final destination.
@@ -169,7 +182,7 @@ pub fn install(ws: &Workspace, r: &InstallRef, name: Option<&str>) -> Result<Str
     result
 }
 
-/// Adopt an existing directory. Inside the root: just create metadata. Elsewhere:
+/// Adopt an existing directory. Inside the root: validate the existing local skill. Elsewhere:
 /// move it into the root (leaving a symlink behind when it lived in an agent dir).
 pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> {
     anyhow::ensure!(
@@ -177,7 +190,8 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
         "cannot adopt a symbolic link; use agents adopt-link"
     );
     let path = std::fs::canonicalize(path).with_context(|| format!("{}", path.display()))?;
-    SkillDoc::load(&path).with_context(|| format!("{} is not a skill", path.display()))?;
+    let doc =
+        SkillDoc::load(&path).with_context(|| format!("{} is not a skill", path.display()))?;
     let key = name.map(|s| s.to_string()).unwrap_or_else(|| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -185,6 +199,10 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
     });
     require_key(&key)?;
     let dest = ws.skill_path(&key);
+    anyhow::ensure!(
+        crate::repository::alias_of(&key).is_none(),
+        "local adoption cannot use repos/; use local/ instead"
+    );
     if path.parent() == Some(ws.root.as_path()) {
         if key != path.file_name().unwrap().to_string_lossy() {
             bail!("cannot rename while adopting a skill already in the root; use `rename`");
@@ -199,6 +217,10 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
         ws.meta.save(&key, &meta)?;
         return Ok(key);
     }
+    anyhow::ensure!(
+        !path.starts_with(&ws.root) && !ws.root.starts_with(&path),
+        "skill already in or containing the Library; use rename"
+    );
     if dest.exists() || crate::util::is_symlink(&dest) {
         bail!("{key} already exists in the skills root");
     }
@@ -214,20 +236,40 @@ pub fn adopt(ws: &Workspace, path: &Path, name: Option<&str>) -> Result<String> 
     );
     // Move via staging copy so a cross-filesystem move still ends with an atomic rename into the root.
     let staged = fresh_staging(&ws.root, "adopt")?;
-    copy_dir(&path, &staged)?;
-    swap_dir(&ws.root, &dest, &staged)?;
-    std::fs::remove_dir_all(&path)
-        .with_context(|| format!("removing original {}", path.display()))?;
-    if in_agent_dir {
-        std::os::unix::fs::symlink(&dest, &path)?;
+    let link = path.with_file_name(&doc.name);
+    if in_agent_dir && link != path {
+        anyhow::ensure!(
+            !link.try_exists()? && !link.is_symlink(),
+            "agent entry {} already exists",
+            link.display()
+        );
     }
-    let meta = SkillMeta {
-        source: Some(Source::Local {
-            path: Some(crate::paths::contract_tilde(&path)),
-        }),
-        ..Default::default()
-    };
-    ws.meta.save(&key, &meta)?;
+    let result = (|| -> Result<()> {
+        std::fs::create_dir_all(dest.parent().context("missing destination parent")?)?;
+        copy_dir(&path, &staged)?;
+        anyhow::ensure!(!crate::util::contains_git(&staged)?, "copy contains .git");
+        swap_dir(&ws.root, &dest, &staged)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staged);
+    }
+    result?;
+    std::fs::remove_dir_all(&path).with_context(|| {
+        format!(
+            "copied to {}, but could not remove original {}",
+            dest.display(),
+            path.display()
+        )
+    })?;
+    if in_agent_dir {
+        std::os::unix::fs::symlink(&dest, &link).with_context(|| {
+            format!(
+                "copied to {}, but linking {} failed",
+                dest.display(),
+                link.display()
+            )
+        })?;
+    }
     Ok(key)
 }
 
